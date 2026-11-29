@@ -33,7 +33,7 @@ describe("resolveSrv", () => {
     vi.restoreAllMocks();
   });
 
-  it("按 priority 升序输出端点，同优先级内 weight=0 的记录优先", async () => {
+  it("按 priority 升序输出端点，全零权重保持候选顺序", async () => {
     resolveSrvMock.mockResolvedValue([
       record(10, 0, "c.example.com"),
       record(5, 0, "a.example.com"),
@@ -66,6 +66,30 @@ describe("resolveSrv", () => {
     ]);
   });
 
+  it("同优先级内 weight=0 的记录仅在随机数取 0 时被选中", async () => {
+    resolveSrvMock.mockResolvedValue([
+      record(5, 0, "zero.example.com"),
+      record(5, 3, "light.example.com"),
+      record(5, 5, "heavy.example.com"),
+    ]);
+
+    // 总权重 8，闭区间 [0, 8] 取 0 时命中零权重记录
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    await expect(resolveSrv("_xmpp-client._tcp.example.com")).resolves.toEqual([
+      { host: "zero.example.com", port: 5222 },
+      { host: "light.example.com", port: 5222 },
+      { host: "heavy.example.com", port: 5222 },
+    ]);
+
+    // 随机数非 0 时零权重记录不参与本次选择
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    await expect(resolveSrv("_xmpp-client._tcp.example.com")).resolves.toEqual([
+      { host: "heavy.example.com", port: 5222 },
+      { host: "light.example.com", port: 5222 },
+      { host: "zero.example.com", port: 5222 },
+    ]);
+  });
+
   it("查询失败或没有记录时返回空数组", async () => {
     resolveSrvMock.mockResolvedValueOnce([]);
     await expect(resolveSrv("_xmpp-client._tcp.empty.example.com")).resolves.toEqual([]);
@@ -74,15 +98,18 @@ describe("resolveSrv", () => {
     await expect(resolveSrv("_xmpp-client._tcp.bad.example.com")).resolves.toEqual([]);
   });
 
-  it("Target 为 . 表示服务不可用，忽略同批其他记录", async () => {
+  it("Target 为 . 的记录不可连接，全部不可用时返回空数组", async () => {
     resolveSrvMock.mockResolvedValueOnce([record(0, 0, ".", 0)]);
     await expect(resolveSrv("_xmpp-client._tcp.off.example.com")).resolves.toEqual([]);
 
+    // 多条记录中的 "." 不能作为连接目标，忽略后仍返回其余候选
     resolveSrvMock.mockResolvedValueOnce([
       record(0, 0, "ignored.example.com", 5222),
       record(10, 0, ".", 0),
     ]);
-    await expect(resolveSrv("_xmpp-client._tcp.off.example.com")).resolves.toEqual([]);
+    await expect(resolveSrv("_xmpp-client._tcp.off.example.com")).resolves.toEqual([
+      { host: "ignored.example.com", port: 5222 },
+    ]);
   });
 
   it("只保留 host/port，不泄漏 SRV 记录的其他字段", async () => {
