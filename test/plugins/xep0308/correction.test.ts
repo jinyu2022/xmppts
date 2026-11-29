@@ -2,7 +2,9 @@ import { describe, it, expect } from "vitest";
 import { Correction } from "../../../lib/plugins/xep0308/correction";
 import { XMPPElement } from "../../../lib/ltx/Element";
 import { Parser } from "../../../lib/ltx/Parser";
-import type { Message } from "../../../lib/stanza";
+import { Message } from "../../../lib/stanza";
+import type { Connection } from "../../../lib/connection";
+import { FakeConnection } from "../../helpers/fake-connection";
 
 /**
  * XEP-0308: Last Message Correction
@@ -14,6 +16,12 @@ import type { Message } from "../../../lib/stanza";
  */
 describe("Correction", () => {
   const NS = "urn:xmpp:message-correct:0";
+
+  /** 从 XML 构造 Message，connection 只用于 stanza 自身的身份计算 */
+  function messageFrom(xml: string) {
+    const connection = new FakeConnection();
+    return new Message(Parser.parse(xml), connection as unknown as Connection);
+  }
 
   describe("createReplaceEl", () => {
     it("Example 4：生成带 id 属性的 replace 元素", () => {
@@ -80,6 +88,33 @@ describe("Correction", () => {
         "chat"
       );
       expect(msg.getElementsByTagName("body")[0]).toBeUndefined();
+    });
+  });
+
+  describe("createCorrectionFromMessageEl", () => {
+    it("保留原消息载荷，只替换正文并去掉 from 与原 id", () => {
+      const original = messageFrom(`
+        <message xmlns="jabber:client" from="juliet@capulet.lit/balcony"
+                 to="romeo@montague.lit/orchard" id="original1" type="chat">
+          <subject>Meeting</subject>
+          <thread>thread1</thread>
+          <body>At ten</body>
+          <active xmlns="http://jabber.org/protocol/chatstates"/>
+        </message>
+      `);
+
+      const msg = Correction.createCorrectionFromMessageEl(original, "At eleven");
+
+      expect(msg.getAttribute("to")).toBe("romeo@montague.lit/orchard");
+      expect(msg.getAttribute("type")).toBe("chat");
+      // 客户端发出的 stanza 不能带 from；原 id 只用于 replace
+      expect(msg.getAttribute("from")).toBeNull();
+      expect(msg.getAttribute("id")).toBeNull();
+      expect(msg.getElementsByTagName("subject")[0].textContent).toBe("Meeting");
+      expect(msg.getElementsByTagName("thread")[0].textContent).toBe("thread1");
+      expect(msg.getElementsByTagName("active")).toHaveLength(1);
+      expect(msg.getElementsByTagName("body")[0].textContent).toBe("At eleven");
+      expect(msg.getElementsByTagName("replace")[0].getAttribute("id")).toBe("original1");
     });
   });
 

@@ -63,12 +63,14 @@ describe("XEP0308 插件入口", () => {
     );
   });
 
-  it("correctMessage 接受原消息对象并沿用 to/type/id", () => {
+  it("correctMessage 基于原消息保留载荷并去掉 from 与原 id", () => {
     const { connection, plugin } = setup();
     const original = new Message(
       Parser.parse(`
         <message xmlns="jabber:client" from="romeo@montague.lit/orchard"
                  to="juliet@capulet.lit/balcony" id="orig1" type="chat">
+          <subject>Meeting</subject>
+          <thread>thread1</thread>
           <body>bad</body>
         </message>
       `),
@@ -80,10 +82,15 @@ describe("XEP0308 插件入口", () => {
     const sent = connection.sent[0];
     expect(sent.getAttribute("to")).toBe("juliet@capulet.lit/balcony");
     expect(sent.getAttribute("type")).toBe("chat");
+    // 客户端发出的 stanza 不能带 from；原 id 只用于 replace，新 id 由 Connection.send 补上
+    expect(sent.getAttribute("from")).toBeNull();
+    expect(sent.getAttribute("id")).toBeNull();
+    expect(sent.getElementsByTagName("subject")[0].textContent).toBe("Meeting");
+    expect(sent.getElementsByTagName("thread")[0].textContent).toBe("thread1");
+    expect(sent.getElementsByTagName("body")[0].textContent).toBe("good");
     expect(
       sent.getElementsByTagNameNS(Correction.NS, "replace")[0].getAttribute("id"),
     ).toBe("orig1");
-    expect(sent.getElementsByTagName("body")[0].textContent).toBe("good");
   });
 
   it("correctMessage 拒绝缺少 to 或 id 的原消息", () => {

@@ -40,16 +40,17 @@ interface Message {
 | 方法 | 说明 |
 |------|------|
 | `correctMessage(to, replaceId, newBody, type?)` | 发送更正消息（type 默认 `chat`） |
-| `correctMessage(originalMessage, newBody)` | 基于原 Message 自动提取 `to`/`type`/`id` |
+| `correctMessage(originalMessage, newBody)` | 克隆原消息载荷，替换第一处 `<body>` 并加 `<replace/>` |
 | `XEP0308.isCorrection(msg)`（静态） | 检查消息是否含 `<replace/>`（类型收窄） |
 | `XEP0308.NS`（静态） | `"urn:xmpp:message-correct:0"` |
 | `XEP0308.createReplaceEl(id)`（静态） | 创建 `<replace/>` |
 | `XEP0308.createCorrectionMessageEl(to, replaceId, newBody, type)`（静态） | 构造完整的更正消息 |
+| `XEP0308.createCorrectionFromMessageEl(original, newBody)`（静态） | 基于原消息克隆构造更正消息 |
 
 ## 使用示例
 
 ```typescript
-// 基于原消息自动提取 to/type/id（→ void）
+// 基于原消息克隆完整载荷，替换第一处正文（→ void）
 client.XEP0308!.correctMessage(originalMessage, "更正后的内容");
 
 // 或显式指定收件人、原消息 ID 与类型（type 默认 "chat"）
@@ -66,6 +67,6 @@ client.on("message:correct", (message) => {
 
 ## 注意事项
 
-- 更正消息本身也应有唯一 `id`，以便后续再次更正。
+- 更正消息本身也应有唯一 `id`，以便后续再次更正；静态构造器不写 `id`，经 `Connection.send` 发送时会自动补。
 - 多次更正都应指向**原始消息**的 `id`，而非上一次更正消息的 `id`。
-- 更正只应改变 `<body>`，不应改变 stanza 类型或元数据。
+- 基于原消息更正时保留 `subject`、`thread` 等其他载荷，只替换第一处 `<body>`；`from` 与原 id 不进入新 stanza。传入的应是**本端已发送**的消息，收到的消息 `to` 是自身，不能直接拿来重发。

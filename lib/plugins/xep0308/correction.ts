@@ -73,6 +73,48 @@ export class Correction {
     }
 
     /**
+     * 基于原消息构造更正消息
+     *
+     * 克隆原消息的完整载荷（subject、thread、多语言正文及其他扩展），
+     * 只替换第一处 `<body>` 并追加指向原消息的 `<replace/>`。
+     * 副本去掉 `from` 与原 `id`：客户端发出的 stanza 不带 `from`，
+     * 新 id 由发送层生成，原 id 仅用于 `<replace/>`。
+     *
+     * @param original - 要更正的原消息（应为本端已发送的消息）
+     * @param newBody - 更正后的消息正文
+     * @throws {Error} 原消息缺少 `to` 或 `id` 时抛出错误
+     * @returns 可直接发送的消息
+     */
+    static createCorrectionFromMessageEl(original: Message, newBody: string) {
+        if (!original.to) {
+            throw new Error("原始消息缺少 to 属性");
+        }
+        if (!original.id) {
+            throw new Error("原始消息缺少 id 属性，无法更正");
+        }
+
+        const message = original.xml.cloneNode(true);
+        message.removeAttribute("from");
+        message.removeAttribute("id");
+
+        /** 待更正的正文；原消息没有正文时追加一个 */
+        const bodyEl = Array.from(message.children).find(
+            (child) => child.tagName === "body",
+        );
+        if (bodyEl) {
+            bodyEl.textContent = newBody;
+        } else {
+            /** 新建的正文元素 */
+            const body = XMPPElement.createElement("body");
+            body.textContent = newBody;
+            message.appendChild(body);
+        }
+
+        message.appendChild(Correction.createReplaceEl(original.id));
+        return message;
+    }
+
+    /**
      * 检查消息是否包含更正标记
      *
      * @param msg - 要检查的消息对象

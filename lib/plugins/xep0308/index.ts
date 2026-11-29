@@ -51,44 +51,35 @@ export class XEP0308 extends Correction implements Plugin {
     /**
      * 发送消息更正请求（基于原消息对象）
      *
-     * 从原始 Message 对象中自动提取 `to`、`type` 和 `id`，
-     * 无需手动指定各参数。
+     * 克隆原消息的完整载荷，只替换正文并追加指向原消息的 `<replace/>`；
+     * `from` 与原 id 不进入新 stanza，新 id 由发送层生成。
      *
-     * @param originalMessage - 要更正的原消息对象
+     * @param originalMessage - 要更正的原消息（应为本端已发送的消息）
      * @param newBody - 更正后的消息正文
      */
-    correctMessage(
-        originalMessage: Message,
-        newBody: string,
-    ): void;
+    correctMessage(originalMessage: Message, newBody: string): void;
     correctMessage(
         toOrMessage: string | JID | Message,
         replaceIdOrNewBody: string,
         newBodyOrType?: string,
         type?: MsgType,
     ): void {
-        let to: string | JID;
-        let replaceId: string;
-        let newBody: string;
-        let msgType: MsgType;
-
         if (toOrMessage instanceof Message) {
-            if (!toOrMessage.to) throw new Error("原始消息缺少 to 属性");
-            if (!toOrMessage.id) throw new Error("原始消息缺少 id 属性，无法更正");
-            to = toOrMessage.to;
-            replaceId = toOrMessage.id;
-            newBody = replaceIdOrNewBody;
-            msgType = toOrMessage.type ?? "chat";
-        } else {
-            to = toOrMessage;
-            replaceId = replaceIdOrNewBody;
-            newBody = newBodyOrType ?? "";
-            msgType = type ?? "chat";
+            const messageEl = XEP0308.createCorrectionFromMessageEl(
+                toOrMessage,
+                replaceIdOrNewBody,
+            );
+            this.connection.send(messageEl);
+            return;
         }
 
-        const messageEl = XEP0308.createCorrectionMessageEl(to, replaceId, newBody, msgType);
+        const messageEl = XEP0308.createCorrectionMessageEl(
+            toOrMessage,
+            replaceIdOrNewBody,
+            newBodyOrType ?? "",
+            type ?? "chat",
+        );
         this.connection.send(messageEl);
-        
     }
 }
 
