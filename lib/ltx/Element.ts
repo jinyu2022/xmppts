@@ -29,6 +29,8 @@ export class XMPPElement {
   /** `tagName` 的本地名，undefined 表示尚未计算（首次访问 localName 时填充） */
   private _localName?: string;
   private _parentNode: XMPPElement | null = null;
+  /** 顶层元素的命名空间解析上下文（指向流头）；只用于 xmlns 继承，不参与结构父子关系 */
+  private _nsScope: XMPPElement | null = null;
   /** 内部可写子节点列表 */
   private _childNodes: XMPPNode[] = [];
   /** 无原型属性表，允许安全使用 constructor、toString、__proto__ 等 XML 属性名；冻结表示这张表不属于本元素（共享空表或解析器交出的表） */
@@ -111,20 +113,18 @@ export class XMPPElement {
     if (prefix) {
       /* 带前缀的命名空间 */
       const attr = "xmlns:" + prefix;
-      if (this._attrs[attr]) {
-        return this._attrs[attr];
-      } else if (this.parentElement) {
-        return this.parentElement._findNS(prefix);
+      if (this._attrs[attr] !== undefined) {
+        return this._attrs[attr] || null;
       }
     } else {
       /* 默认命名空间 */
       if (this._attrs.xmlns !== undefined) {
         return this._attrs.xmlns || null;
-      } else if (this.parentElement) {
-        return this.parentElement._findNS(null);
       }
     }
-    return null;
+    // 先沿结构父链查找；顶层元素（无结构父节点）再落到解析器挂上的流头命名空间上下文
+    const parent = this._parentNode ?? this._nsScope;
+    return parent ? parent._findNS(prefix) : null;
   }
 
   /**
@@ -563,11 +563,11 @@ export class XMPPElement {
   }
 
   /**
-   * 仅供解析器使用：只设置祖先链以提供 xmlns 解析上下文，不把节点加入 childNodes。
-   * @param parent 上下文父节点（流头元素），null 表示清除
+   * 仅供解析器使用：设置命名空间解析上下文（流头元素），不建立结构父子关系。
+   * @param scope 命名空间上下文节点，null 表示清除
    */
-  public _setParentNode(parent: XMPPElement | null): void {
-    this._parentNode = parent;
+  public _setNamespaceScope(scope: XMPPElement | null): void {
+    this._nsScope = scope;
   }
 
   /** 追加任意节点（可传多个），并设置对象节点的 parent */

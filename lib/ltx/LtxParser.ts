@@ -237,12 +237,15 @@ export class LtxParser extends Emitter<LtxParserEvents> {
               this.parseRemainder = true;
               pos = currentData.length;
             } else {
-              // 普通注释（<!-- ... -->）
+              // 注释（<!-- ... -->）：RFC 6120 §11.1 列为受限 XML，合规对端不会发送，
+              // 合规做法是以 <restricted-xml/> 关闭流，这里仅做宽容忽略。
               this.recordStart = undefined;
               this.state = STATE_IGNORE_COMMENT;
             }
           } else if (c === 63 /* ? */) {
-            // 处理指令（<? ... ?>），忽略直到 '?>'
+            // 处理指令（<? ... ?>），忽略直到 '?>'。
+            // 唯一合法的是开头的 XML 声明（RFC 6120 §11.5）；其余处理指令 §11.1 列为受限 XML。
+            // 关闭符 '?>' 可能被 TCP 分块切开，本次检测只回看当前块，跨块情况见 debug.md CORR-001。
             this.recordStart = undefined;
             this.state = STATE_IGNORE_INSTRUCTION;
           } else if (c <= 32 || c === 47 /* / */ || c === 62 /* > */) {

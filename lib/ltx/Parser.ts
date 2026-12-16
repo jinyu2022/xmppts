@@ -80,8 +80,8 @@ export class Parser extends Emitter<ParserEvents> {
         } else {
           // 根节点完全闭合，保存为最终树并清空当前节点
           this.tree = this.currentElement;
-          // 挂上流头作为 xmlns 上下文（顶层元素本身不进流头的 childNodes）
-          this.currentElement._setParentNode(this.streamRoot);
+          // 流头只作为命名空间上下文，不建立 parentNode（顶层元素本身也不进流头的 childNodes）
+          this.currentElement._setNamespaceScope(this.streamRoot);
           this.emit("tree", this.tree);
           this.currentElement = null;
         }

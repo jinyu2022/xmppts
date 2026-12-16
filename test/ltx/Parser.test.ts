@@ -176,6 +176,45 @@ describe('Parser (Integration with LtxParser)', () => {
     });
   });
 
+  it('顶层 stanza 的 parentNode 为 null，命名空间仍继承自流头', () => {
+    const parser = new Parser();
+    const trees: XMPPElement[] = [];
+    const headers: XMPPElement[] = [];
+    parser.on('streamStart', (header) => headers.push(header));
+    parser.on('tree', (tree) => trees.push(tree));
+
+    parser.write(
+      "<stream:stream xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'>" +
+        '<message><body>hi</body></message></stream:stream>'
+    );
+
+    const tree = trees[0]!;
+    const streamRoot = headers[0]!;
+    expect(tree.parentNode).toBeNull();
+    expect(tree.parentElement).toBeNull();
+    expect(tree.namespaceURI).toBe('jabber:client');
+    expect(tree.getElementsByTagName('body')[0].namespaceURI).toBe('jabber:client');
+    expect(tree.matches('stream|stream > message')).toBe(false);
+    expect(streamRoot.childNodes).toHaveLength(0);
+    expect(() => streamRoot.removeChild(tree)).toThrowError();
+  });
+
+  it('解析得到的顶层 stanza 可挂到其他节点', () => {
+    const parser = new Parser();
+    let stanza: XMPPElement | null = null;
+    parser.on('tree', (tree) => {
+      stanza = tree;
+    });
+
+    parser.write(
+      "<stream:stream xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'><message/></stream:stream>"
+    );
+
+    const wrapper = XMPPElement.createElement('wrapper');
+    expect(() => wrapper.appendChild(stanza!)).not.toThrow();
+    expect(stanza!.parentNode).toBe(wrapper);
+  });
+
   it('顶层 <stream:error> 应能解析出 stream 命名空间', () => {
     const parser = new Parser();
     const trees: XMPPElement[] = [];
