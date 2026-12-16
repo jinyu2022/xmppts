@@ -349,16 +349,24 @@ export class Connection extends Emitter<SocketEventMap> {
 
   /** 调用插件 init()：此时 transport 已创建，可注册管线与事件处理器；单个插件失败只记日志，不阻断装配 */
   private initPlugins() {
+    this.runPluginHook("init");
+    this.pluginsReady = true;
+  }
+
+  /**
+   * 按拓扑顺序调用每个插件的生命周期钩子；单个插件失败只记日志，不阻断其余插件。
+   * @param hook 钩子名，对应 {@link Plugin} 上的方法
+   */
+  private runPluginHook(hook: "init" | "onSessionBound") {
     for (const name of this.pendingPlugins.keys()) {
       // pendingPlugins 的键即插件属性名，实例已在 instantiatePlugins 中挂到 this 上
+      const plugin: Plugin | undefined = this[name as keyof PluginRegistry];
       try {
-        this[name as keyof PluginRegistry]?.init();
+        plugin?.[hook]?.();
       } catch (error) {
-        // 单个插件初始化失败不应阻断其余插件与建连，与 onSessionBound 的处理一致
-        log.error(`插件 ${name} 的 init 执行失败:`, error);
+        log.error(`插件 ${name} 的 ${hook} 执行失败:`, error);
       }
     }
-    this.pluginsReady = true;
   }
 
   /**
@@ -536,70 +544,71 @@ export class Connection extends Emitter<SocketEventMap> {
    */
   _createSink(): TransportSink {
     return {
-      // XMPP 会话可用
-      onBound: (bound: boolean) => {
-        // 断开后传输层的迟到回调：此时已无会话可维护
-        if (!this.transport) return;
-        // RFC 6120 §4.3.6 / §7.7.1：以服务器返回的 bound JID 为准
-        const boundJid = this.transport.jid;
-        if (boundJid && boundJid.full !== this.jid.full) this.jid = boundJid;
-        // 绑定成功即视为连接可用，重置连续失败计数
-        this.reconnectAttempts = 0;
-        // 先置位再派发，保证监听器与插件回调内读到新状态（可在回调里直接发 stanza）
-        const isFirstSession = this.sessionActive === undefined;
-        this.sessionActive = true;
-        // 真正完成绑定（非流恢复）即新会话：先让插件重建自身状态，再由生命周期事件统一初始化
-        if (bound) {
-          for (const name of this.pendingPlugins.keys()) {
-            // 单个插件重建失败只记日志：不能阻断其余插件与后续生命周期事件
-            try {
-              (this[name as keyof PluginRegistry] as Plugin)?.onSessionBound?.();
-            } catch (error) {
-              log.error(`插件 ${name} 的 onSessionBound 执行失败:`, error);
-            }
-          }
-        }
-        if (isFirstSession) {
-          this.emit("session:start");
-        } else {
-          this.emit("reconnected");
-        }
-      },
-      // 协商完成后的业务 stanza
+      onBound: (bound) => this.handleBound(bound),
       onStanza: (stanza) => this.onMessage(stanza),
-      // 传输层错误（连接/协商/认证失败、超时等），直接交给上层；断开收尾由 onClose 处理
-      onError: (error: Error) => {
-        log.error("连接错误:", error);
-        this.emit("error", error);
-        // 传输层用 retryable 标记可重试的临时错误（超时、system-shutdown 等），
-        // 其余协议错误重试无意义，直接终结会话
-        if (error instanceof ProtocolError && !error.retryable) {
-          this.finishSession();
-        }
-      },
-      // 套接字关闭：网络类断开自动重连（含 socket 已建立但首连未完成）；协商失败已在 onError 中终结
-      onClose: () => {
-        // 已终结（finishSession 置空 transport）或陈旧 close（新连接已开始）：不再处理
-        if (!this.transport || this.transport.status !== Status.DISCONNECTED)
-          return;
-        log.info("连接已关闭");
-        // 连续失败计数：绑定成功即清零，用尽后彻底退出
-        const canReconnect =
-          this.autoReconnect &&
-          this.reconnectAttempts < this.reconnectMaxAttempts;
-        // 套接字关闭：会话必然不可用（自动重连成功后会重新置位）
-        if (this.sessionActive === true) {
-          this.sessionActive = false;
-          // 仅在已建立会话的首次断线时通知；后续重试失败会反复触发 onClose
-          if (canReconnect) this.emit("connection:lost");
-        }
-        if (canReconnect) {
-          this.scheduleReconnect();
-          return;
-        }
-        this.finishSession();
-      },
+      onError: (error) => this.handleError(error),
+      onClose: () => this.handleClose(),
     };
+  }
+
+  /**
+   * 会话绑定完成：更新 JID 与会话状态，触发插件重建并派发生命周期事件。
+   * @param bound 本次流是否真正完成资源绑定；`false` 表示插件延续了原会话
+   */
+  private handleBound(bound: boolean) {
+    // 断开后传输层的迟到回调：此时已无会话可维护
+    if (!this.transport) return;
+    // RFC 6120 §4.3.6 / §7.7.1：以服务器返回的 bound JID 为准
+    const boundJid = this.transport.jid;
+    if (boundJid && boundJid.full !== this.jid.full) this.jid = boundJid;
+    // 绑定成功即视为连接可用，重置连续失败计数
+    this.reconnectAttempts = 0;
+    // 先置位再派发，保证监听器与插件回调内读到新状态（可在回调里直接发 stanza）
+    const isFirstSession = this.sessionActive === undefined;
+    this.sessionActive = true;
+    // 真正完成绑定（非流恢复）即新会话：先让插件重建自身状态，再由生命周期事件统一初始化
+    if (bound) {
+      this.runPluginHook("onSessionBound");
+    }
+    if (isFirstSession) {
+      this.emit("session:start");
+    } else {
+      this.emit("reconnected");
+    }
+  }
+
+  /** 传输层错误（连接/协商/认证失败、超时等）上报；不可重试的协议错误直接终结会话 */
+  private handleError(error: Error) {
+    log.error("连接错误:", error);
+    this.emit("error", error);
+    // 传输层用 retryable 标记可重试的临时错误（超时、system-shutdown 等），
+    // 其余协议错误重试无意义，直接终结会话
+    if (error instanceof ProtocolError && !error.retryable) {
+      this.finishSession();
+    }
+  }
+
+  /** 套接字关闭：网络类断开按配置自动重连；协商失败已在 handleError 中终结 */
+  private handleClose() {
+    // 已终结（finishSession 置空 transport）或陈旧 close（新连接已开始）：不再处理
+    if (!this.transport || this.transport.status !== Status.DISCONNECTED)
+      return;
+    log.info("连接已关闭");
+    // 连续失败计数：绑定成功即清零，用尽后彻底退出
+    const canReconnect =
+      this.autoReconnect &&
+      this.reconnectAttempts < this.reconnectMaxAttempts;
+    // 套接字关闭：会话必然不可用（自动重连成功后会重新置位）
+    if (this.sessionActive === true) {
+      this.sessionActive = false;
+      // 仅在已建立会话的首次断线时通知；后续重试失败会反复触发 onClose
+      if (canReconnect) this.emit("connection:lost");
+    }
+    if (canReconnect) {
+      this.scheduleReconnect();
+      return;
+    }
+    this.finishSession();
   }
 
   /**
@@ -787,27 +796,42 @@ export class Connection extends Emitter<SocketEventMap> {
     // 逐个直接子元素按命名空间派发；同一命名空间出现多个元素时 handler 会被调用多次，
     // 数组字段按调用顺序拼接，其余字段整体覆盖
     for (const child of instance.xml.children) {
-      const handler = this.stanzaPlugins.get(child.namespaceURI ?? "");
-      // 没有对应转换器时保留元素本身，由使用者自行处理
-      if (!handler) continue;
-      visited.add(child);
-      let transformed: Record<string, unknown>;
-      try {
-        transformed = handler(child);
-      } catch (error) {
-        // 单个扩展解析失败不能连累同一报文的其他扩展与监听器；原始 XML 仍保留在 xml.children 中
-        log.warn(
-          "扩展解析失败，保留原始元素:",
-          error,
-          () => child.toXMLString(),
-        );
-        continue;
-      }
-      // handler 只解析自己命名空间的元素，返回值中保留的其他命名空间元素在这里接续转换
-      this.transformNested(transformed, visited);
+      const transformed = this.transformElement(child, visited);
+      if (!transformed) continue;
       this.mergeTransformed(instance, transformed);
     }
     return instance;
+  }
+
+  /**
+   * 把单个元素交给其命名空间的转换器，并递归转换返回值中嵌套的元素。
+   * 无对应转换器或转换失败时返回 undefined（失败时记日志并保留原始元素）。
+   * @param element 待转换元素
+   * @param visited 已访问对象集合，防止循环引用
+   */
+  private transformElement(
+    element: XMPPElement,
+    visited: Set<unknown>,
+  ): Record<string, unknown> | undefined {
+    const handler = this.stanzaPlugins.get(element.namespaceURI ?? "");
+    // 没有对应转换器时保留元素本身，由使用者自行处理
+    if (!handler) return undefined;
+    visited.add(element);
+    let transformed: Record<string, unknown>;
+    try {
+      transformed = handler(element);
+    } catch (error) {
+      // 单个扩展解析失败不能连累同一报文的其他扩展与监听器；原始 XML 仍保留
+      log.warn(
+        "扩展解析失败，保留原始元素:",
+        error,
+        () => element.toXMLString(),
+      );
+      return undefined;
+    }
+    // handler 只解析自己命名空间的元素，返回值中保留的其他命名空间元素在这里接续转换
+    this.transformNested(transformed, visited);
+    return transformed;
   }
 
   /**
@@ -822,23 +846,9 @@ export class Connection extends Emitter<SocketEventMap> {
       const value = obj[key];
       if (value instanceof XMPPElement) {
         if (visited.has(value)) continue;
-        const handler = this.stanzaPlugins.get(value.namespaceURI ?? "");
-        // 没有对应转换器时保留元素本身，由使用者自行处理
-        if (!handler) continue;
-        visited.add(value);
-        let transformed: Record<string, unknown>;
-        try {
-          transformed = handler(value);
-        } catch (error) {
-          // 解析失败的元素留在原字段，调用方仍能拿到原始 XML
-          log.warn(
-            "扩展解析失败，保留原始元素:",
-            error,
-            () => value.toXMLString(),
-          );
-          continue;
-        }
-        this.transformNested(transformed, visited);
+        const transformed = this.transformElement(value, visited);
+        // 解析失败的元素留在原字段，调用方仍能拿到原始 XML
+        if (!transformed) continue;
         // 先删掉元素字段
         delete obj[key];
         this.mergeTransformed(obj, transformed);

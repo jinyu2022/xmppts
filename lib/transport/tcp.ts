@@ -13,7 +13,6 @@ import {
   type StanzaContext,
 } from "./stream-connection";
 import { JID } from "../JID";
-import { ProtocolError } from "../errors";
 import logger from "@/log";
 
 const log = logger.getLogger("tcp");
@@ -61,15 +60,7 @@ export class XMPPConnection extends StreamConnection {
     });
     // 对端关闭流（</stream:stream>）：按 RFC 6120 §4.4 回发流尾，再关闭本端 socket，避免半开悬挂
     this.parser.on("streamEnd", () => {
-      if (this.status !== Status.SESSIONEND) {
-        this.status = Status.SESSIONEND;
-        try {
-          this.sendStreamClose();
-        } catch (error) {
-          log.warn("回发流关闭标签失败，可能是连接已断开", error);
-        }
-      }
-      this.closeTransport();
+      this.endStream();
     });
     // 无 error 监听时 emit('error') 会以未捕获异常崩溃进程（服务端畸形 XML 可触发）
     this.parser.on("error", (error) => this.handleFailure(error));
@@ -84,6 +75,15 @@ export class XMPPConnection extends StreamConnection {
   protected async openTransport(reconnect: boolean): Promise<void> {
     try {
       await this.resolveEndpoint(this.explicitEndpoint ?? {}, reconnect);
+      // 等待端点解析期间连接可能已被取消或替换：不再创建新 socket
+      if (
+        this.status !== Status.CONNECTING &&
+        this.status !== Status.RECONNECTING
+      ) {
+        return;
+      }
+      // 并发解析续体已先创建 socket 时直接退出，避免覆盖为孤儿连接
+      if (this.socket) return;
       // socket 由子类创建（默认明文，直连 TLS 子类覆盖）
       // keepAlive 属 net.Socket 构造选项，connect() 的选项不支持
       this.socket = this.createSocket();
@@ -94,19 +94,11 @@ export class XMPPConnection extends StreamConnection {
       if (this.socket.pending && !this.socket.connecting)
         this.socket.connect(Number.parseInt(this.port), this.host);
       // 连接建立超时：30 秒未建立则放弃本次连接；状态与残留由 socket "close" 监听统一清理
-      this.connectTimer = setTimeout(() => {
-        if (this.status === Status.DISCONNECTED) return; // 已建立或已断开，不重复处理
+      this.startConnectTimer((error) => {
         // 挂起的 socket 调 end() 不会立即关闭，销毁以尽快触发 close 事件
         this.socket?.destroy();
-        this.sink.onError(
-          new ProtocolError({
-            scope: "stream",
-            message: `连接超时: ${this.host}:${this.port}（30 秒内未建立连接）`,
-            retryable: true,
-          }),
-        );
-      }, 30_000);
-      this.connectTimer?.unref?.();
+        this.sink.onError(error);
+      });
     } catch (error) {
       // 回滚：半初始化的 socket 一并销毁，避免残留监听器与下次 connect() 复用
       this.socket?.removeAllListeners();
@@ -165,7 +157,20 @@ export class XMPPConnection extends StreamConnection {
     const socket = this.socket!;
     // "connect" / "close" 为 node net.Socket 原生事件；TLSSocket 还需等 secureConnect
     const onReady = () => {
+      // 已被替换的旧 socket：销毁即可，不影响当前连接计时器与状态
+      if (this.socket !== socket) {
+        socket.destroy();
+        return;
+      }
       this.clearConnectTimer();
+      // 断开或已推进后迟到的 ready：销毁底层连接，避免重新发送流头
+      if (
+        this.status !== Status.CONNECTING &&
+        this.status !== Status.RECONNECTING
+      ) {
+        socket.destroy();
+        return;
+      }
       log.info("连接成功");
       try {
         this.openStream();
@@ -322,6 +327,8 @@ export class XMPPConnection extends StreamConnection {
     });
     this.socket.setEncoding("utf8");
     this.socket.once("secureConnect", () => {
+      // 握手完成前连接已结束（如主动断开）：不再切到 TLS_ESTABLISHED 或重启流
+      if (this.status !== Status.STARTTLS) return;
       log.info("TLS 升级成功");
       this.status = Status.TLS_ESTABLISHED;
       this.sendStreamOpen(); // 流重启
@@ -331,6 +338,22 @@ export class XMPPConnection extends StreamConnection {
 
   /** 关闭底层 socket；会话状态与残留清理由 socket "close" 监听统一处理 */
   protected closeTransport(): void {
+    this.clearConnectTimer();
+    // 尚未连上（主动取消或建连阶段错误）：不等待 end/close，直接摘监听并销毁
+    if (
+      this.status === Status.DISCONNECTING ||
+      this.status === Status.CONNECTING ||
+      this.status === Status.RECONNECTING
+    ) {
+      if (this.socket) {
+        this.socket.removeAllListeners();
+        this.socket.destroy();
+        this.socket = null;
+        log.info("取消建立tcp连接");
+      }
+      this.onTransportClosed();
+      return;
+    }
     // disconnect()、streamEnd、socket error 都会走到这里：已经 end 或已销毁时直接返回，
     // 避免重复调用 socket.end() 和重复打印关闭日志
     if (!this.socket || this.socket.destroyed || this.socket.writableEnded) {

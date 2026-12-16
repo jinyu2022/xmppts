@@ -306,4 +306,140 @@ describe("WSConnection", () => {
     await ended;
     expect(connection.status).toBe(Status.DISCONNECTED);
   });
+
+  it("open 帧的 to 属性做 XML 转义", async () => {
+    const connection = new WSConnection(
+      new JID("user@ex&ample.com"),
+      "secret",
+      createSinkEvents().sink,
+      true,
+      { host: "web.example.com", port: 443, path: "/ws" },
+    );
+    await connection.connect();
+    FakeWebSocket.last().open();
+
+    expect(FakeWebSocket.last().sent[0]).toBe(
+      '<open to="ex&amp;ample.com" version="1.0" xmlns="urn:ietf:params:xml:ns:xmpp-framing"/>',
+    );
+  });
+
+  it("CONNECTING 阶段 disconnect 直接完成收尾，迟到的 open 不再启动协商", async () => {
+    const { sink, events } = createSinkEvents();
+    const connection = new WSConnection(
+      new JID("juliet@capulet.lit/balcony"),
+      "secret",
+      sink,
+      true,
+      { host: "web.example.com", port: 443, path: "/ws" },
+    );
+    let closeCount = 0;
+    events.on("close", () => closeCount++);
+    await connection.connect();
+    const ws = FakeWebSocket.last();
+
+    connection.disconnect();
+    expect(connection.status).toBe(Status.DISCONNECTED);
+    expect(closeCount).toBe(1);
+    expect(ws.readyState).toBe(3);
+
+    // 握手迟到的 open 与重复 disconnect 均不再产生协商流量/关闭通知
+    ws.open();
+    expect(ws.sent).toHaveLength(0);
+    connection.disconnect();
+    expect(closeCount).toBe(1);
+  });
+
+  it("已进入断开阶段时迟到的 open 不再发送 framing <open/>", async () => {
+    const connection = new WSConnection(
+      new JID("juliet@capulet.lit/balcony"),
+      "secret",
+      createSinkEvents().sink,
+      true,
+      { host: "web.example.com", port: 443, path: "/ws" },
+    );
+    await connection.connect();
+    const ws = FakeWebSocket.last();
+    connection.status = Status.DISCONNECTING;
+
+    expect(() => ws.open()).not.toThrow();
+    expect(ws.sent).toHaveLength(0);
+  });
+
+  it("建连解析期间断开并立即重连只创建一条 WebSocket", async () => {
+    const connection = new WSConnection(
+      new JID("juliet@capulet.lit/balcony"),
+      "secret",
+      createSinkEvents().sink,
+      true,
+      { host: "web.example.com", port: 443, path: "/ws" },
+    );
+
+    const first = connection.connect();
+    connection.disconnect();
+    const second = connection.connect();
+    await Promise.all([first, second]);
+
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(connection.status).toBe(Status.CONNECTING);
+    connection.disconnect();
+    expect(connection.status).toBe(Status.DISCONNECTED);
+  });
+
+  it("WebSocket 建连 30 秒未建立时报告错误并完成断开收尾", async () => {
+    vi.useFakeTimers();
+    try {
+      const { sink, events } = createSinkEvents();
+      const connection = new WSConnection(
+        new JID("juliet@capulet.lit/balcony"),
+        "secret",
+        sink,
+        true,
+        { host: "web.example.com", port: 443, path: "/ws" },
+      );
+      const errors: Error[] = [];
+      let closeCount = 0;
+      events.on("error", (error: Error) => errors.push(error));
+      events.on("close", () => closeCount++);
+      await connection.connect();
+      const ws = FakeWebSocket.last();
+
+      vi.advanceTimersByTime(30_000);
+
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toBeInstanceOf(ProtocolError);
+      expect(errors[0].message).toContain("连接超时");
+      expect((errors[0] as ProtocolError).retryable).toBe(true);
+      expect(closeCount).toBe(1);
+      expect(connection.status).toBe(Status.DISCONNECTED);
+      expect(ws.readyState).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("open 回调内抛错走统一失败收尾，不逃出事件回调", async () => {
+    const { sink, events } = createSinkEvents();
+    const connection = new WSConnection(
+      new JID("juliet@capulet.lit/balcony"),
+      "secret",
+      sink,
+      true,
+      { host: "web.example.com", port: 443, path: "/ws" },
+    );
+    const errors: Error[] = [];
+    let closeCount = 0;
+    events.on("error", (error: Error) => errors.push(error));
+    events.on("close", () => closeCount++);
+    await connection.connect();
+    const ws = FakeWebSocket.last();
+    vi.spyOn(ws, "send").mockImplementation(() => {
+      throw new Error("send boom");
+    });
+
+    expect(() => ws.open()).not.toThrow();
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toContain("send boom");
+    expect(closeCount).toBe(1);
+    expect(connection.status).toBe(Status.DISCONNECTED);
+  });
 });

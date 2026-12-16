@@ -5,7 +5,7 @@ import {
   isStreamFeatures,
   type SendContext,
 } from "./stream-connection";
-import { Parser, type XMPPElement } from "@/ltx";
+import { Parser, escapeXML, type XMPPElement } from "@/ltx";
 import { JID } from "@/JID";
 import { ProtocolError } from "@/errors";
 import logger from "@/log";
@@ -56,9 +56,13 @@ export class WSConnection extends StreamConnection {
 
   /** 建立 WebSocket 连接（RFC 7395 §3）：按端点配置拼接地址，重连时复用 */
   protected async openTransport(_reconnect: boolean): Promise<void> {
+    const isOpening = () =>
+      this.status === Status.CONNECTING || this.status === Status.RECONNECTING;
     // 端点不完整时按 XEP-0156 从 host-meta 发现；重连沿用已解析的端点
     if (!this.endpoint.host || this.endpoint.port == null) {
       this.endpoint = await XEP0156.resolveEndpoint(this.jid.domain);
+      // 等待期间已主动断开：不再创建底层连接
+      if (!isOpening()) return;
     }
     const endpoint = this.endpoint;
 
@@ -73,12 +77,22 @@ export class WSConnection extends StreamConnection {
     this.port = String(port);
 
     const WSCtor = await this.resolveWebSocket();
+    if (!isOpening()) return;
+    // 并发解析续体已被另一条连接抢先创建：不再覆盖 this.ws
+    if (this.ws) return;
     log.debug("connecting", targetUrl);
-    this.ws = new WSCtor(targetUrl, "xmpp");
-    this.ws.onopen = () => this.onOpen();
-    this.ws.onclose = (ev) => this.onClose(ev);
-    this.ws.onmessage = (ev) => this.onMessage(ev);
-    this.ws.onerror = () => this.onError();
+    const ws = new WSCtor(targetUrl, "xmpp");
+    this.ws = ws;
+    // 回调绑定到具体实例：已被替换/清理的旧连接事件不影响当前会话
+    ws.onopen = () => this.onOpen(ws);
+    ws.onclose = (ev) => this.onClose(ws, ev);
+    ws.onmessage = (ev) => this.onMessage(ws, ev);
+    ws.onerror = () => this.onError(ws);
+    // 建连超时：30 秒未进入 OPEN 则放弃本次握手
+    this.startConnectTimer((error) => {
+      if (this.ws !== ws) return;
+      this.handleFailure(error);
+    });
   }
 
   private async resolveWebSocket(): Promise<BrowserWebSocket> {
@@ -92,25 +106,63 @@ export class WSConnection extends StreamConnection {
     return mod.default ?? mod;
   }
 
-  private onOpen(): void {
-    log.debug("open");
-    this.openStream();
+  /** 解绑回调；保留空 error 监听，避免 Node ws 中止握手时因无 error 监听而抛错 */
+  private detachSocket(ws: WebSocketInstance): void {
+    ws.onopen = null;
+    ws.onclose = null;
+    ws.onmessage = null;
+    ws.onerror = () => {};
   }
 
-  private onClose(ev: CloseEvent): void {
+  /** 解绑并尽力关闭一条底层连接 */
+  private discardSocket(ws: WebSocketInstance): void {
+    this.detachSocket(ws);
+    try {
+      if (ws.readyState === 0 /* CONNECTING */ || ws.readyState === 1 /* OPEN */) {
+        ws.close();
+      }
+    } catch {
+      // 部分实现在 CONNECTING 阶段 close() 会抛错；引用已解绑，交由运行时回收
+    }
+  }
+
+  private onOpen(ws: WebSocketInstance): void {
+    if (this.ws !== ws) return;
+    this.clearConnectTimer();
+    // 建连已被取消或已完成：迟到的 open 不再发送 framing <open/>
+    if (
+      this.status !== Status.CONNECTING &&
+      this.status !== Status.RECONNECTING
+    ) {
+      return;
+    }
+    log.debug("open");
+    try {
+      this.openStream();
+    } catch (error) {
+      this.handleFailure(error);
+    }
+  }
+
+  private onClose(ws: WebSocketInstance, ev: CloseEvent): void {
+    if (this.ws !== ws) return;
     this.ws = null;
+    this.clearConnectTimer();
+    this.detachSocket(ws);
     log.debug("ws close", ev.code, ev.reason);
     this.onTransportClosed(ev);
   }
 
-  private onMessage(ev: MessageEvent): void {
+  private onMessage(ws: WebSocketInstance, ev: MessageEvent): void {
+    if (this.ws !== ws) return;
     // RFC 7395 §3.2：data frame 必须是 text 类型，合规对端只会发 string
     const data = ev.data as string;
     log.debug("recv", data);
     this.feed(data);
   }
 
-  private onError(): void {
+  private onError(ws: WebSocketInstance): void {
+    if (this.ws !== ws) return;
     const err = new Error("WebSocket error");
     log.error("error", err);
     this.sink.onError(err);
@@ -143,8 +195,8 @@ export class WSConnection extends StreamConnection {
     }
     if (stanza.localName === "close" && stanza.namespaceURI === FRAMING_NS) {
       log.info("server closed framing stream");
-      this.status = Status.SESSIONEND;
-      this.closeTransport();
+      // 对端已关闭流，无需回发流关闭标签
+      this.endStream(false);
       return;
     }
     void this.handleStanza(stanza);
@@ -165,7 +217,7 @@ export class WSConnection extends StreamConnection {
   /** RFC 7395 stream open */
   protected sendStreamOpen(): void {
     this.writeRaw(
-      `<open to="${this.domain}" version="1.0" xmlns="${FRAMING_NS}"/>`,
+      `<open to="${escapeXML(this.domain)}" version="1.0" xmlns="${FRAMING_NS}"/>`,
     );
   }
 
@@ -186,11 +238,27 @@ export class WSConnection extends StreamConnection {
   }
 
   protected closeTransport(): void {
-    if (this.ws && this.ws.readyState === 1) {
-      this.ws.close();
+    this.clearConnectTimer();
+    const ws = this.ws;
+    if (!ws) {
+      // 无底层连接（如端点发现期间已断开）：直接收尾，避免状态停在 SESSIONEND
+      this.onTransportClosed();
+      return;
     }
+    if (ws.readyState === 1 /* OPEN */) {
+      // 正常关闭：保留 onclose 以把 CloseEvent 传给上层；回调按实例校验，迟到事件不会重复收尾
+      try {
+        ws.close();
+        return;
+      } catch (error) {
+        log.warn("关闭 WebSocket 失败", error);
+      }
+    }
+    // CONNECTING / CLOSING / CLOSED：不保证再触发 onclose，摘除处理器并直接收尾
     this.ws = null;
+    this.discardSocket(ws);
     log.debug("disconnected");
+    this.onTransportClosed();
   }
 }
 

@@ -19,6 +19,7 @@ import {
   createSinkEvents,
   getServer,
   serverRef,
+  stats,
   waitForReceived,
   type MockServer,
 } from "./helpers/mock-transport";
@@ -526,6 +527,34 @@ describe("XMPPConnection 传输层集成测试", () => {
   });
 
   /**
+   * 验证 STARTTLS 握手尚未完成时连接已结束：
+   * 迟到的 secureConnect 不切换状态，也不重启流。
+   */
+  it("STARTTLS 握手期间状态已结束时迟到的 secureConnect 不重启流", async () => {
+    client = createClient(TEST_JID, true, SERVER_ENDPOINT);
+
+    const server = await connectClient(client);
+    server.acceptConnection();
+    server.expectReceived("<stream:stream");
+    server.send(STARTTLS_AUTH_FEATURES);
+    await waitForReceived(server, "<starttls");
+    server.send(`<proceed xmlns="urn:ietf:params:xml:ns:xmpp-tls"/>`);
+
+    const tlsServer = await vi.waitFor(() => {
+      const current = getServer();
+      if (current !== server) return current;
+      throw new Error("TLS socket 尚未创建");
+    });
+
+    // 模拟握手完成前连接已进入结束态（回调尚未被移除）
+    client.status = Status.SESSIONEND;
+    tlsServer.secureConnect();
+
+    expect(tlsServer.received).toHaveLength(0);
+    expect(client.status).toBe(Status.SESSIONEND);
+  });
+
+  /**
    * 验证 STARTTLS 升级后的完整握手（TLS 通道上 SASL 认证 + 资源绑定）。
    * 回归用例：曾因 STARTTLS 升级后 parser tree 监听器重复注册，导致二次流特性
    * 被当作 bind 响应处理而断开连接。
@@ -615,6 +644,96 @@ describe("XMPPConnection 传输层集成测试", () => {
     await expect(error).resolves.toMatchObject({
       message: expect.stringContaining("连接超时") as string,
     });
+    expect(client.status).toBe(Status.DISCONNECTED);
+  });
+
+  /**
+   * 验证拨号中主动断开：
+   * - 立即取消在途 socket 并回到 DISCONNECTED，close 只通知一次
+   * - 迟到的 connect 不再发送流头，30 秒后也不会再报超时
+   */
+  it("拨号中 disconnect 取消在途连接，迟到 connect 不启动协商也不报超时", async () => {
+    const events = sinkEvents.get(client);
+    if (!events) throw new Error("测试未通过 createClient 创建连接");
+    const errors: Error[] = [];
+    let closeCount = 0;
+    events.on("error", (error: Error) => errors.push(error));
+    events.on("close", () => closeCount++);
+
+    vi.useFakeTimers();
+    try {
+      await client.connect();
+      const server = getServer();
+      expect(client.status).toBe(Status.CONNECTING);
+
+      client.disconnect();
+      expect(client.status).toBe(Status.DISCONNECTED);
+      expect(closeCount).toBe(1);
+
+      server.acceptConnection();
+      expect(server.received).toHaveLength(0);
+
+      vi.advanceTimersByTime(30_000);
+      expect(errors).toHaveLength(0);
+      expect(closeCount).toBe(1);
+      expect(client.status).toBe(Status.DISCONNECTED);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * 验证端点解析尚未完成时断开：旧解析续体返回后不再创建 socket。
+   */
+  it("端点解析期间 disconnect 不再创建 socket", async () => {
+    const events = sinkEvents.get(client);
+    if (!events) throw new Error("测试未通过 createClient 创建连接");
+    let closeCount = 0;
+    events.on("close", () => closeCount++);
+
+    const pending = client.connect();
+    client.disconnect();
+    await pending;
+
+    expect(serverRef.current).toBeNull();
+    expect(closeCount).toBe(1);
+    expect(client.status).toBe(Status.DISCONNECTED);
+  });
+
+  /**
+   * 验证端点解析中断开后立即重连：旧续体与新尝试只保留一条 socket。
+   */
+  it("端点解析期间断开并立即重连只创建一条 socket", async () => {
+    const before = stats.connections;
+    const first = client.connect();
+    client.disconnect();
+    const second = client.connect();
+
+    await Promise.all([first, second]);
+
+    expect(stats.connections).toBe(before + 1);
+    expect(client.status).toBe(Status.CONNECTING);
+  });
+
+  /**
+   * 验证状态已结束后迟到的 connect 回调：
+   * - 销毁 socket 并回到 DISCONNECTED
+   * - 不发送流头启动协商
+   */
+  it("状态已结束后迟到的 connect 回调销毁 socket 且不发送流头", async () => {
+    const events = sinkEvents.get(client);
+    if (!events) throw new Error("测试未通过 createClient 创建连接");
+    let closeCount = 0;
+    events.on("close", () => closeCount++);
+
+    await client.connect();
+    const server = getServer();
+    // 模拟回调到达前状态已结束（此路径尚未摘除监听器）
+    client.status = Status.SESSIONEND;
+    server.acceptConnection();
+
+    expect(server.received).toHaveLength(0);
+    expect(closeCount).toBe(1);
     expect(client.status).toBe(Status.DISCONNECTED);
   });
 

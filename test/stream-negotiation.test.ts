@@ -155,7 +155,7 @@ describe("资源绑定辅助函数", () => {
       </iq>`,
     );
 
-    expect(parseBindResult(response, "juliet@capulet.lit").toString()).toBe(
+    expect(parseBindResult(response).toString()).toBe(
       "juliet@capulet.lit/server-rewritten",
     );
   });
@@ -169,20 +169,34 @@ describe("资源绑定辅助函数", () => {
       </iq>`,
     );
 
-    expect(() => parseBindResult(response, "juliet@capulet.lit")).toThrow(
+    expect(() => parseBindResult(response)).toThrow(
       "资源绑定失败: conflict",
     );
   });
 
-  it("拒绝不一致的 bare JID", () => {
+  it("采用服务器规范化或映射的 bare JID", () => {
     const response = parse(
       `<iq type="result" id="bind-x">
-        <bind xmlns="${BIND_NS}"><jid>romeo@montague.lit/r</jid></bind>
+        <bind xmlns="${BIND_NS}"><jid>canonical@capulet.lit/phone</jid></bind>
       </iq>`,
     );
 
-    expect(() => parseBindResult(response, "juliet@capulet.lit")).toThrow(
-      "不一致",
+    expect(parseBindResult(response).toString()).toBe(
+      "canonical@capulet.lit/phone",
     );
+  });
+
+  it("拒绝缺少或非法 jid", () => {
+    const missing = parse(
+      `<iq type="result" id="bind-x"><bind xmlns="${BIND_NS}"/></iq>`,
+    );
+    const invalid = parse(
+      `<iq type="result" id="bind-x">
+        <bind xmlns="${BIND_NS}"><jid>bad jid</jid></bind>
+      </iq>`,
+    );
+
+    expect(() => parseBindResult(missing)).toThrow("缺少 jid");
+    expect(() => parseBindResult(invalid)).toThrow("非法 jid");
   });
 });

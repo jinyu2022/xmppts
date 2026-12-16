@@ -14,8 +14,8 @@ export const BIND_NS = "urn:ietf:params:xml:ns:xmpp-bind";
 // NOSONAR: RFC 6120 固定的 XML 命名空间标识符，不是网络请求地址。
 export const STREAM_NS = "http://etherx.jabber.org/streams";
 
-/** 流协商看门狗超时：与 connectTimer / sendAsync 默认值保持一致（30s） */
-const NEGOTIATION_TIMEOUT = 30_000;
+/** 建连与流协商共用的超时时间（30s），与 sendAsync 默认值保持一致 */
+const STREAM_TIMEOUT = 30_000;
 
 /**
  * 判断 stanza 是否为流特性宣告 (<features> / <stream:features>)。
@@ -91,16 +91,13 @@ export function buildBindRequest(resource?: string) {
 }
 
 /**
- * 解析资源绑定结果 IQ，验证并返回绑定的完整 JID。
+ * 解析资源绑定结果 IQ，返回服务器分配的完整 JID。
+ * 客户端必须以服务器返回的绑定结果为准（RFC 6120 §4.3.6、§7.7.1）。
  *
  * @param response 服务器返回的 IQ stanza
- * @param expectedBareJid 期望的 bare JID（用于一致性校验）
- * @throws 当绑定失败、返回非法 JID 或与期望身份不匹配时
+ * @throws 当绑定失败或返回非法 JID 时
  */
-export function parseBindResult(
-  response: XMPPElement,
-  expectedBareJid: string,
-): JID {
+export function parseBindResult(response: XMPPElement): JID {
   const type = response.getAttribute("type");
   // 服务器返回错误：错误节交给 XMPPError 解析（RFC 6120 §8.3.2）
   if (type === "error") {
@@ -121,12 +118,6 @@ export function parseBindResult(
     bound = new JID(jidText);
   } catch {
     throw new Error(`资源绑定失败: 非法 jid ${jidText}`);
-  }
-  // 防止服务器返回与认证身份不一致的 JID（安全校验）
-  if (bound.bare !== expectedBareJid) {
-    throw new Error(
-      `资源绑定失败: 返回 JID ${bound.bare} 与认证身份 ${expectedBareJid} 不一致`,
-    );
   }
   return bound;
 }
@@ -290,18 +281,41 @@ export abstract class StreamConnection implements TransportSocket {
     // 幂等守卫：未连接或已断开时直接返回，避免重复关闭事件
     if (
       this.status === Status.DISCONNECTED ||
-      this.status === Status.SESSIONEND
+      this.status === Status.SESSIONEND ||
+      this.status === Status.DISCONNECTING
     ) {
       return;
     }
     this.stopNegotiationTimer();
-    try {
-      this.sendStreamClose();
-    } catch (error) {
-      log.warn("发送流关闭标签失败，可能是连接已断开", error);
+    if (
+      this.status === Status.CONNECTING ||
+      this.status === Status.RECONNECTING
+    ) {
+      // 底层尚未连上：无流可关，改为取消进行中的拨号并让传输层立即收尾
+      this.status = Status.DISCONNECTING;
+      this.closeTransport();
+      return;
     }
     log.info("关闭XMPP流");
-    this.status = Status.SESSIONEND;
+    this.endStream();
+  }
+
+  /**
+   * 结束当前流：置 SESSIONEND、按需回发流关闭标签，再关闭底层传输。
+   * 已处于 SESSIONEND 时只关闭底层传输，避免重复发送流尾。
+   * @param replyClose 是否回发流关闭标签；对端已主动关流时按传输约定决定
+   */
+  protected endStream(replyClose = true): void {
+    if (this.status !== Status.SESSIONEND) {
+      this.status = Status.SESSIONEND;
+      if (replyClose) {
+        try {
+          this.sendStreamClose();
+        } catch (error) {
+          log.warn("发送流关闭标签失败，可能是连接已断开", error);
+        }
+      }
+    }
     this.closeTransport();
   }
 
@@ -325,8 +339,11 @@ export abstract class StreamConnection implements TransportSocket {
 
   /** 分发入口：协商阶段 stanza 走对应管线事件，其余（业务 stanza）投递到 stanza 事件 */
   private async route(stanza: XMPPElement): Promise<void> {
-    // 只看「有没有数据传来」：协商阶段任意入站节都重置看门狗
-    this.refreshNegotiationTimer();
+    // 只看「有没有数据传来」：协商阶段任意入站节都重置看门狗；已停止（绑定完成/断开）后不再启动
+    if (this.negotiationTimer) {
+      clearTimeout(this.negotiationTimer);
+      this.startNegotiationTimer();
+    }
     // 每个阶段构造各自的最小载荷：处理器共享同一引用，决策类事件写回 outgoing
     switch (this.status) {
       // 首次流特性：STARTTLS 决策（具体处理器由支持该协商的传输注册）
@@ -351,15 +368,20 @@ export abstract class StreamConnection implements TransportSocket {
         return;
       // 绑定/恢复请求的响应：交由 binding 事件管线处理
       case Status.BINDING: {
-        // 初始值仅满足类型；defineProperty 后 status 读写的是连接实例状态
-        const ctx: BindingContext = { stanza, status: this.status };
-        Object.defineProperty(ctx, "status", {
-          get: () => this.status,
-          set: (value: (typeof Status)[keyof typeof Status]) => {
-            this.status = value;
+        // status 读写连接实例状态，插件可直接修改（如会话恢复成功置为 BINDED）
+        const getStatus = () => this.status;
+        const setStatus = (value: (typeof Status)[keyof typeof Status]) => {
+          this.status = value;
+        };
+        const ctx: BindingContext = {
+          stanza,
+          get status() {
+            return getStatus();
           },
-          enumerable: true,
-        });
+          set status(value) {
+            setStatus(value);
+          },
+        };
         await this.pipeline.run("binding", ctx);
         return;
       }
@@ -528,8 +550,8 @@ export abstract class StreamConnection implements TransportSocket {
       (iqType === "result" || iqType === "error") &&
       stanza.getAttribute("id") === this.bindId;
     if (isBindResponse) {
-      // 绑定结果：成功解析绑定 JID，iq error 由 parseBindResult 抛错
-      this.jid = parseBindResult(stanza, this.jid.bare);
+      // 绑定结果：采用服务器返回的完整 JID，iq error 由 parseBindResult 抛错
+      this.jid = parseBindResult(stanza);
       this.status = Status.BINDED;
     }
     // 非绑定响应（如插件改发 <resume/> 的回复）：先放行给插件处理
@@ -572,6 +594,32 @@ export abstract class StreamConnection implements TransportSocket {
   }
 
   /**
+   * 启动建连超时计时：超时且仍处于建连阶段时以统一错误调用 onTimeout。
+   * 已离开建连阶段（完成、取消或收尾）时不再触发，避免重复报超时。
+   * @param onTimeout 超时后的收尾动作，接收统一的超时错误（可重试）
+   */
+  protected startConnectTimer(onTimeout: (error: ProtocolError) => void): void {
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = undefined;
+      if (
+        this.status !== Status.CONNECTING &&
+        this.status !== Status.RECONNECTING
+      ) {
+        return;
+      }
+      onTimeout(
+        new ProtocolError({
+          scope: "stream",
+          message: `连接超时: ${this.host}:${this.port}（30 秒内未建立连接）`,
+          retryable: true,
+        }),
+      );
+    }, STREAM_TIMEOUT);
+    // 句柄须先落字段再 unref：浏览器 setTimeout 返回数字无 unref，链式调用会求值成 undefined
+    this.connectTimer?.unref?.();
+  }
+
+  /**
    * 启动流协商看门狗（进入协商时调用）。
    * 只看「一段时间内有没有数据传来」，不判断该 stanza 属于哪个阶段。
    */
@@ -587,15 +635,8 @@ export abstract class StreamConnection implements TransportSocket {
         }),
       );
       this.disconnect();
-    }, NEGOTIATION_TIMEOUT);
+    }, STREAM_TIMEOUT);
     this.negotiationTimer?.unref?.();
-  }
-
-  /** 协商阶段收到数据时重置；已停止（绑定完成/断开）后不再启动 */
-  private refreshNegotiationTimer(): void {
-    if (!this.negotiationTimer) return;
-    clearTimeout(this.negotiationTimer);
-    this.startNegotiationTimer();
   }
 
   /** 停止流协商看门狗（绑定完成或连接关闭） */
