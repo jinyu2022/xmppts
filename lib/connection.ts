@@ -777,8 +777,8 @@ export class Connection extends Emitter<SocketEventMap> {
   }
 
   /**
-   * 把 stanza 的直接子元素交给对应命名空间的转换器，结果合并到实例上；无转换器的子元素跳过。
-   * 单个转换器抛错时只保留该元素的原始 XML，继续处理其余元素，不丢弃整条报文。
+   * 把 stanza 的直接子元素与构造期字段里的元素交给对应命名空间的转换器，结果合并到实例上；
+   * 无转换器的元素原样保留。单个转换器抛错时只保留该元素的原始 XML，继续处理其余元素。
    * 会直接修改原实例
    * @param instance stanza 实例
    * @returns 返回 instance
@@ -786,13 +786,8 @@ export class Connection extends Emitter<SocketEventMap> {
   private transformExtensions<T extends StanzaBase>(instance: T): T {
     /** 已访问对象，防止转换结果中的循环引用或 handler 返回输入元素本身导致无限递归 */
     const visited = new Set<unknown>();
-    // 构造阶段产出的普通对象字段（如 error 的附加条件元素）也需转换
-    for (const value of Object.values(instance)) {
-      // 这一层只处理实例自身的普通对象字段；数组字段由 transformNested 的数组分支递归
-      if (value && Object.getPrototypeOf(value) === Object.prototype) {
-        this.transformNested(value as Record<string, unknown>, visited);
-      }
-    }
+    // 构造阶段产出的字段（如 error 的附加条件元素）按同一规则转换
+    this.transformObject(instance, visited);
     // 逐个直接子元素按命名空间派发；同一命名空间出现多个元素时 handler 会被调用多次，
     // 数组字段按调用顺序拼接，其余字段整体覆盖
     for (const child of instance.xml.children) {
@@ -805,14 +800,16 @@ export class Connection extends Emitter<SocketEventMap> {
 
   /**
    * 把单个元素交给其命名空间的转换器，并递归转换返回值中嵌套的元素。
-   * 无对应转换器或转换失败时返回 undefined（失败时记日志并保留原始元素）。
+   * 无对应转换器、已转换过或转换失败时返回 undefined（失败时记日志并保留原始元素）。
    * @param element 待转换元素
-   * @param visited 已访问对象集合，防止循环引用
+   * @param visited 已访问对象集合，防止循环引用与重复转换
    */
   private transformElement(
     element: XMPPElement,
     visited: Set<unknown>,
   ): Record<string, unknown> | undefined {
+    // 同一元素已经转换过（如同时出现在 handler 返回值与直接子元素中）：不再重复处理
+    if (visited.has(element)) return undefined;
     const handler = this.stanzaPlugins.get(element.namespaceURI ?? "");
     // 没有对应转换器时保留元素本身，由使用者自行处理
     if (!handler) return undefined;
@@ -830,38 +827,39 @@ export class Connection extends Emitter<SocketEventMap> {
       return undefined;
     }
     // handler 只解析自己命名空间的元素，返回值中保留的其他命名空间元素在这里接续转换
-    this.transformNested(transformed, visited);
+    this.transformObject(transformed, visited);
     return transformed;
   }
 
   /**
-   * 递归转换 handler 返回值中嵌套的元素；无转换器的元素原样保留
-   * @param obj handler 返回的普通对象
+   * 递归转换普通对象字段中的元素：转换成功的字段替换为 handler 返回的数据，其余保留原样。
+   * 数组只递归其中的普通对象（如 PEP 事件的 items 项），数组内的 XMPPElement 保留原始 XML
+   * （没有可合并的字段位置，且如 XEP-0402 的 extensions 需要原始元素用于重新发布）。
+   * @param obj 普通对象（stanza 实例或 handler 返回对象）
    * @param visited 已访问对象集合
    */
-  private transformNested(obj: Record<string, unknown>, visited: Set<unknown>) {
+  private transformObject(obj: Record<string, unknown>, visited: Set<unknown>) {
     if (!obj || typeof obj !== "object" || visited.has(obj)) return;
     visited.add(obj);
-    for (const key in obj) {
+    for (const key of Object.keys(obj)) {
       const value = obj[key];
       if (value instanceof XMPPElement) {
-        if (visited.has(value)) continue;
         const transformed = this.transformElement(value, visited);
-        // 解析失败的元素留在原字段，调用方仍能拿到原始 XML
+        // 解析失败或没有转换器的元素留在原字段，调用方仍能拿到原始 XML
         if (!transformed) continue;
-        // 先删掉元素字段
+        // 先删掉元素字段，再合并转换结果
         delete obj[key];
         this.mergeTransformed(obj, transformed);
       } else if (Array.isArray(value)) {
         // 数组自身没有可写回的字段位置，只递归其中的普通对象（如 PEP 事件的 items 项）
-        for (const element of value) {
-          if (!element || typeof element !== "object") continue;
-          if (Object.getPrototypeOf(element) !== Object.prototype) continue;
-          this.transformNested(element as Record<string, unknown>, visited);
+        for (const item of value) {
+          if (item && Object.getPrototypeOf(item) === Object.prototype) {
+            this.transformObject(item as Record<string, unknown>, visited);
+          }
         }
       } else if (value && Object.getPrototypeOf(value) === Object.prototype) {
         // 嵌套的普通对象继续下钻，如 forwarded 内的转发内容容器
-        this.transformNested(value as Record<string, unknown>, visited);
+        this.transformObject(value as Record<string, unknown>, visited);
       }
     }
   }
