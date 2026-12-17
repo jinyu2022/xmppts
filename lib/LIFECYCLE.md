@@ -15,7 +15,7 @@
 
 | 称呼 | 代码位置 | 职责 |
 | :--- | :--- | :--- |
-| 连接层 / 传输层 | `lib/transport/`（`StreamConnection` 及 `tcp.ts` / `websocket.ts` / `tcp-direct.ts`） | socket、TLS、SASL、资源绑定、流协商；只通过 `TransportSink` 的 `onBound` / `onStanza` / `onClose` / `onError` 向上汇报 |
+| 连接层 / 传输层 | `lib/transport/`（`StreamConnection` 及 `tcp.ts` / `websocket.ts`） | socket、TLS、SASL、资源绑定、流协商；只通过 `TransportSink` 的 `onBound` / `onStanza` / `onClose` / `onError` 向上汇报 |
 | 会话层 / 高层（conn 层） | `lib/connection.ts` 的 `Connection` | 插件生命周期、stanza 路由、`sendAsync`、`session:*` 事件、自动重连策略 |
 
 > 类名易混：`Connection` 指会话层，`StreamConnection` 才是连接层。本文中的「conn 事件」「高层事件」均指 `Connection` 上的事件；「传输层通知」指 `TransportSink` 回调。

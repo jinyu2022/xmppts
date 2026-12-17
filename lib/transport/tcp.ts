@@ -28,12 +28,12 @@ export class XMPPConnection extends StreamConnection {
   // RFC 6120 §4.7.1 固定的流命名空间；常量定义在基类模块，此处保留静态属性供子类引用
   static readonly STREAM_NS = STREAM_NS_URI;
   static readonly STARTTLS_NS = "urn:ietf:params:xml:ns:xmpp-tls";
-  private socket: Socket | TLSSocket | null = null;
-  /** 是否使用 TLS（直连 TLS / 非 STARTTLS 升级路径） */
+  private socket: Socket | null = null;
+  /** 是否要求 TLS（为 true 时拒绝明文降级） */
   private readonly tls: boolean;
   host: string;
   port = "5222";
-  /** 默认连接端口（直连 TLS 子类覆盖为 5223） */
+  /** 默认连接端口 */
   protected readonly defaultPort: string = "5222";
   /** 常规 SRV 服务名；子类置为 undefined 时跳过 SRV 解析 */
   protected readonly srvService: string | undefined = "_xmpp-client._tcp";
@@ -84,15 +84,41 @@ export class XMPPConnection extends StreamConnection {
       }
       // 并发解析续体已先创建 socket 时直接退出，避免覆盖为孤儿连接
       if (this.socket) return;
-      // socket 由子类创建（默认明文，直连 TLS 子类覆盖）
-      // keepAlive 属 net.Socket 构造选项，connect() 的选项不支持
-      this.socket = this.createSocket();
+      // socket 由子类创建并开始连接（默认明文，子类可覆盖）
+      const socket = this.createSocket();
+      this.socket = socket;
       // 规范强制要求使用 UTF-8 编码（RFC 6120 §4.7.1）
-      this.socket.setEncoding("utf8");
-      this.setupSocketListeners();
-      // pending=未连上 connecting=无人拨号 → 仅"未拨号"socket 由连接层拨号
-      if (this.socket.pending && !this.socket.connecting)
-        this.socket.connect(Number.parseInt(this.port), this.host);
+      socket.setEncoding("utf8");
+      this.setupSocketListeners(socket);
+      // 首次建连的就绪监听：connect / secureConnect 由传输决定，升级路径不使用此入口
+      const onReady = () => {
+        // 已被新连接替换的旧 socket：销毁即可，不影响当前连接的计时器与状态
+        if (this.socket !== socket) {
+          socket.destroy();
+          return;
+        }
+        this.clearConnectTimer();
+        // 断开或已推进后迟到的 ready：销毁底层连接，避免重新发送流头
+        if (
+          this.status !== Status.CONNECTING &&
+          this.status !== Status.RECONNECTING
+        ) {
+          socket.destroy();
+          return;
+        }
+        log.info("连接成功");
+        try {
+          this.openStream();
+        } catch (error) {
+          this.handleFailure(error);
+        }
+      };
+      // "connect" / "secureConnect" 为 node net.Socket 原生事件；TLSSocket 还需等 secureConnect
+      if (this.readyEvent === "secureConnect") {
+        (socket as TLSSocket).once("secureConnect", onReady);
+      } else {
+        socket.once("connect", onReady);
+      }
       // 连接建立超时：30 秒未建立则放弃本次连接；状态与残留由 socket "close" 监听统一清理
       this.startConnectTimer((error) => {
         // 挂起的 socket 调 end() 不会立即关闭，销毁以尽快触发 close 事件
@@ -111,14 +137,15 @@ export class XMPPConnection extends StreamConnection {
     log.info(`正在连接 ${this.host}:${this.port}`);
   }
 
-  /** socket 就绪事件：直连 TLS 子类覆盖为 secureConnect */
-  protected get readyEvent(): "connect" | "secureConnect" {
-    return "connect";
-  }
+  /** socket 就绪事件（子类可覆盖，如 TLS socket 使用 secureConnect） */
+  protected readonly readyEvent: "connect" | "secureConnect" = "connect";
 
-  /** 创建底层 socket；直连 TLS 子类覆盖为 TLS 连接 */
-  protected createSocket(): Socket | TLSSocket {
-    return new Socket({ keepAlive: true });
+  /** 创建并开始连接底层 socket（子类可覆盖为 TLS 连接） */
+  protected createSocket(): Socket {
+    // keepAlive 属 net.Socket 构造选项，connect() 的选项不支持
+    const socket = new Socket({ keepAlive: true });
+    socket.connect(Number.parseInt(this.port), this.host);
+    return socket;
   }
 
   /**
@@ -139,7 +166,7 @@ export class XMPPConnection extends StreamConnection {
       return;
     }
     // RFC 6120 §3.2.1：SRV 记录解析；无记录时回退到 domain:默认端口
-    // 直连 TLS（_xmpps-client）由发现插件直接传入端点，子类不查常规 SRV
+    // 子类可置空 srvService 跳过 SRV 解析
     if (this.srvService) {
       const endpoints = await resolveSrv(`${this.srvService}.${this.domain}`);
       const endpoint = endpoints[0];
@@ -153,42 +180,10 @@ export class XMPPConnection extends StreamConnection {
     this.port = this.defaultPort;
   }
 
-  private setupSocketListeners(): void {
-    const socket = this.socket!;
-    // "connect" / "close" 为 node net.Socket 原生事件；TLSSocket 还需等 secureConnect
-    const onReady = () => {
-      // 已被替换的旧 socket：销毁即可，不影响当前连接计时器与状态
-      if (this.socket !== socket) {
-        socket.destroy();
-        return;
-      }
-      this.clearConnectTimer();
-      // 断开或已推进后迟到的 ready：销毁底层连接，避免重新发送流头
-      if (
-        this.status !== Status.CONNECTING &&
-        this.status !== Status.RECONNECTING
-      ) {
-        socket.destroy();
-        return;
-      }
-      log.info("连接成功");
-      try {
-        this.openStream();
-        // 直连 TLS 已完成握手：跳过 STARTTLS 决策，直接等待认证前流特性
-        if (this.readyEvent === "secureConnect") {
-          this.status = Status.TLS_ESTABLISHED;
-        }
-      } catch (error) {
-        this.handleFailure(error);
-      }
-    };
-    if (this.readyEvent === "secureConnect") {
-      (socket as TLSSocket).once("secureConnect", onReady);
-    } else {
-      socket.once("connect", onReady);
-    }
-
+  /** 挂接 socket 通用事件；只处理当前 socket 的事件，过期 socket 的事件忽略 */
+  private setupSocketListeners(socket: Socket): void {
     socket.on("data", (data: Buffer | string) => {
+      if (this.socket !== socket) return;
       const text = typeof data === "string" ? data : data.toString();
       // 认证阶段数据可能含 SASL challenge/success（base64），脱敏只记录长度
       if (this.status === Status.AUTHENTICATING) {
@@ -200,15 +195,15 @@ export class XMPPConnection extends StreamConnection {
     });
 
     socket.on("error", (error: Error) => {
-      // 已被新连接替换的旧 socket：其错误不影响当前会话
-      if (this.socket && this.socket !== socket) return;
+      // 已被新连接替换或已收尾的旧 socket：其错误不影响当前会话
+      if (this.socket !== socket) return;
       this.sink.onError(error);
       this.closeTransport();
     });
 
     socket.on("close", () => {
-      // 已被新连接替换的旧 socket：其关闭不影响当前会话
-      if (this.socket && this.socket !== socket) return;
+      // 已被新连接替换或已收尾的旧 socket：其关闭不影响当前会话
+      if (this.socket !== socket) return;
       socket.removeAllListeners();
       this.clearConnectTimer();
       this.socket = null;
@@ -226,7 +221,7 @@ export class XMPPConnection extends StreamConnection {
     }
   }
 
-  /** 核心处理器：stream:features:starttls —— 首次流特性：STARTTLS 决策；无 TLS 需求时直接开始 SASL */
+  /** 核心处理器：stream:features:starttls —— 首次流特性：STARTTLS 决策；无 TLS 需求时转交 SASL 决策 */
   private async onFeaturesStartTls(
     ctx: SendContext,
     next: () => Promise<void>,
@@ -235,12 +230,6 @@ export class XMPPConnection extends StreamConnection {
     if (!isStreamFeatures(ctx.stanza)) {
       // 首次流特性之后只可能是 features；其他节交给 handleFailure 统一收尾
       throw new Error(`STARTTLS 阶段收到非流特性节: ${ctx.stanza.tagName}`);
-    }
-    // 如果已经是tls了，说明是直连tls的情况，直接跳过starttls
-    if ((this.socket as TLSSocket)?.encrypted) {
-      log.info("已是 TLS 连接，跳过 STARTTLS 协商");
-      this.status = Status.TLS_ESTABLISHED;
-      return;
     }
     // RFC 6120 §5.4.1：服务器宣告的 starttls 元素
     const starttls = Array.from(
@@ -253,21 +242,17 @@ export class XMPPConnection extends StreamConnection {
       // 将状态改为 STARTTLS，后续收到 <proceed/> 由管线处理器升级 TLS
       this.status = Status.STARTTLS;
       ctx.outgoing = `<starttls xmlns='${XMPPConnection.STARTTLS_NS}'/>`;
-    } else if (this.tls) {
-      // 要求 TLS 但服务器未宣告 → 拒绝降级报错（由 handleFailure 统一断开）
+      await next();
+      // 放行后续处理器，若有 ctx.outgoing 则发送
+      if (ctx.outgoing) this.send(ctx.outgoing);
+      return;
+    }
+    // 要求 TLS 但服务器未宣告 → 拒绝降级报错（由 handleFailure 统一断开）
+    if (this.tls) {
       throw new Error("服务器未宣告 starttls 功能");
-    } else {
-      // 无 TLS 需求：直接开始 SASL 认证（RFC 6120 §6.4.1）
-      this.status = Status.STREAM_ESTABLISHED;
-      ctx.outgoing = this.startSasl(ctx.stanza);
     }
-    await next();
-    // 放行后续处理器，若有 ctx.outgoing 则发送
-    if (ctx.outgoing) this.send(ctx.outgoing);
-    // SASL 请求已发出 → 进入认证态
-    if (this.status === Status.STREAM_ESTABLISHED) {
-      this.status = Status.AUTHENTICATING;
-    }
+    // 无 TLS 需求：直接开始 SASL 认证（RFC 6120 §6.4.1），与 WS 一致转交 SASL 决策处理器
+    return this.onFeaturesMechanisms(ctx, next);
   }
 
   /** 核心处理器：starttls:proceed —— 校验并升级 TLS（RFC 6120 §5.4.2.3） */
@@ -320,20 +305,21 @@ export class XMPPConnection extends StreamConnection {
     }
     const plain = this.socket;
     plain.removeAllListeners();
-    this.socket = tlsConnect({
+    const socket = tlsConnect({
       socket: plain,
       servername: this.domain,
       ALPNProtocols: ["xmpp-client"],
     });
-    this.socket.setEncoding("utf8");
-    this.socket.once("secureConnect", () => {
-      // 握手完成前连接已结束（如主动断开）：不再切到 TLS_ESTABLISHED 或重启流
-      if (this.status !== Status.STARTTLS) return;
+    this.socket = socket;
+    socket.setEncoding("utf8");
+    this.setupSocketListeners(socket);
+    socket.once("secureConnect", () => {
+      // 旧 socket 或握手完成前连接已结束（如主动断开）：不再切换状态或重启流
+      if (this.socket !== socket || this.status !== Status.STARTTLS) return;
       log.info("TLS 升级成功");
       this.status = Status.TLS_ESTABLISHED;
       this.sendStreamOpen(); // 流重启
     });
-    this.setupSocketListeners();
   }
 
   /** 关闭底层 socket；会话状态与残留清理由 socket "close" 监听统一处理 */

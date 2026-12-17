@@ -3,8 +3,8 @@ import { Connection } from "../../../lib/connection";
 import { JID } from "../../../lib/JID";
 import { Status } from "../../../lib/transport/typing";
 import XMPPConnection from "../../../lib/transport/tcp";
-import XMPPSConnection from "../../../lib/transport/tcp-direct";
 import XEP0368 from "../../../lib/plugins/xep0368";
+import XMPPSConnection from "../../../lib/plugins/xep0368/xmpps-connection";
 import logger from "../../../lib/log";
 
 logger.setLevel("debug");
@@ -193,7 +193,7 @@ describe("XEP0368 直连 TLS", () => {
     });
     active.add(conn);
     conn.registerPlugin("XEP0368");
-    // 初始连接：不提供端点，XEP0368 在工厂的 create() 中解析 SRV 并返回 XMPPSConnection
+    // 初始连接：不提供端点，XEP0368 覆盖的传输工厂中解析 SRV 并返回 XMPPSConnection
     await conn.connect();
     const transport = conn.transport;
     expect(transport).not.toBeNull();
