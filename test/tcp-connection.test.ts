@@ -61,6 +61,13 @@ const SCRAM_AUTH_FEATURES = `<stream:features xmlns:stream="http://etherx.jabber
   </mechanisms>
 </stream:features>`;
 
+const SCRAM_SHA256_AUTH_FEATURES = `<stream:features xmlns:stream="http://etherx.jabber.org/streams">
+  <mechanisms xmlns="urn:ietf:params:xml:ns:xmpp-sasl">
+    <mechanism>PLAIN</mechanism>
+    <mechanism>SCRAM-SHA-256</mechanism>
+  </mechanisms>
+</stream:features>`;
+
 /** 传输实例 → 测试用事件发射器：sink 是回调接口，转成事件以便 Promise 等待 */
 const sinkEvents = new WeakMap<XMPPConnection, EventEmitter>();
 
@@ -91,7 +98,10 @@ function waitForEvent<T>(
   return new Promise((resolve) => events.once(event, resolve as never));
 }
 
-function createScramServerExchange(clientAuthBase64: string) {
+function createScramServerExchange(
+  clientAuthBase64: string,
+  hash: "sha1" | "sha256" = "sha1",
+) {
   const clientFirstMessage = Buffer.from(clientAuthBase64, "base64").toString();
   if (!clientFirstMessage.startsWith("n,,")) {
     throw new Error(`无效的 SCRAM 首条消息：${clientFirstMessage}`);
@@ -105,22 +115,29 @@ function createScramServerExchange(clientAuthBase64: string) {
   const serverFirst = `r=${clientNonce}fixed-server-nonce,s=${salt.toString("base64")},i=4096`;
   const clientFinalBare = `c=biws,r=${clientNonce}fixed-server-nonce`;
   const authMessage = `${clientFirstBare},${serverFirst},${clientFinalBare}`;
+  const keyLength = hash === "sha1" ? 20 : 32;
 
-  const saltedPassword = pbkdf2Sync(TEST_PASSWORD, salt, 4096, 20, "sha1");
-  const clientKey = createHmac("sha1", saltedPassword)
+  const saltedPassword = pbkdf2Sync(
+    TEST_PASSWORD,
+    salt,
+    4096,
+    keyLength,
+    hash,
+  );
+  const clientKey = createHmac(hash, saltedPassword)
     .update("Client Key")
     .digest();
-  const storedKey = createHash("sha1").update(clientKey).digest();
-  const clientSignature = createHmac("sha1", storedKey)
+  const storedKey = createHash(hash).update(clientKey).digest();
+  const clientSignature = createHmac(hash, storedKey)
     .update(authMessage)
     .digest();
   const clientProof = Buffer.from(
     clientKey.map((byte, index) => byte ^ clientSignature[index]),
   ).toString("base64");
-  const serverKey = createHmac("sha1", saltedPassword)
+  const serverKey = createHmac(hash, saltedPassword)
     .update("Server Key")
     .digest();
-  const serverSignature = createHmac("sha1", serverKey)
+  const serverSignature = createHmac(hash, serverKey)
     .update(authMessage)
     .digest("base64");
 
@@ -284,34 +301,48 @@ describe("XMPPConnection 传输层集成测试", () => {
     escapedClient.disconnect();
   });
 
-  it("使用真实 SCRAM-SHA-1 挑战、证明和服务端签名完成认证", async () => {
-    const server = await connectClient(client);
+  it.each([
+    {
+      mechanism: "SCRAM-SHA-1",
+      features: SCRAM_AUTH_FEATURES,
+      hash: "sha1" as const,
+    },
+    {
+      mechanism: "SCRAM-SHA-256",
+      features: SCRAM_SHA256_AUTH_FEATURES,
+      hash: "sha256" as const,
+    },
+  ])(
+    "使用真实 $mechanism 挑战、证明和服务端签名完成认证",
+    async ({ mechanism, features, hash }) => {
+      const server = await connectClient(client);
 
-    server.acceptConnection();
-    server.expectReceived("<stream:stream");
-    server.send(SCRAM_AUTH_FEATURES);
+      server.acceptConnection();
+      server.expectReceived("<stream:stream");
+      server.send(features);
 
-    const auth = Parser.parse(await waitForReceived(server, "<auth"));
-    expect(auth.getAttribute("mechanism")).toBe("SCRAM-SHA-1");
-    const exchange = createScramServerExchange(auth.textContent);
+      const auth = Parser.parse(await waitForReceived(server, "<auth"));
+      expect(auth.getAttribute("mechanism")).toBe(mechanism);
+      const exchange = createScramServerExchange(auth.textContent, hash);
 
-    server.send(
-      `<challenge xmlns="urn:ietf:params:xml:ns:xmpp-sasl">${exchange.challenge}</challenge>`,
-    );
+      server.send(
+        `<challenge xmlns="urn:ietf:params:xml:ns:xmpp-sasl">${exchange.challenge}</challenge>`,
+      );
 
-    let responseXml = "";
-    await vi.waitFor(() => {
-      responseXml = server.expectReceived("<response");
-    });
-    const response = Parser.parse(responseXml);
-    expect(response.textContent).toBe(exchange.expectedResponse);
+      let responseXml = "";
+      await vi.waitFor(() => {
+        responseXml = server.expectReceived("<response");
+      });
+      const response = Parser.parse(responseXml);
+      expect(response.textContent).toBe(exchange.expectedResponse);
 
-    server.send(
-      `<success xmlns="urn:ietf:params:xml:ns:xmpp-sasl">${exchange.success}</success>`,
-    );
-    await waitForReceived(server, "<stream:stream");
-    expect(client.status).toBe(Status.AUTHENTICATED);
-  });
+      server.send(
+        `<success xmlns="urn:ietf:params:xml:ns:xmpp-sasl">${exchange.success}</success>`,
+      );
+      await waitForReceived(server, "<stream:stream");
+      expect(client.status).toBe(Status.AUTHENTICATED);
+    },
+  );
 
   /**
    * 验证握手完成后客户端与服务端可以双向收发 XML stanza：

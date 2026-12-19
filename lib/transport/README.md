@@ -82,7 +82,7 @@
         xmlns='jabber:client'
         xmlns:stream='http://etherx.jabber.org/streams'>
     ```
-*   **对应代码:** [openStream()](stream-connection.ts#L332)、[sendStreamOpen()](tcp.ts#L271)
+*   **对应代码:** [openStream()](stream-connection.ts#L351)、[sendStreamOpen()](tcp.ts#L271)
 
 ## 3. 流协商：传输层安全 (TLS Negotiation)
 
@@ -204,7 +204,7 @@ TLS 握手成功后，必须重启 XML 流以清除旧的流上下文，并在�
     ```xml
     <auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='PLAIN'>...</auth>
     ```
-*   **对应代码:** [onSasl()](stream-connection.ts#L485)（success → 置 `Status.AUTHENTICATED` 并重启流；失败 → [handleFailure()](stream-connection.ts#L427)）
+*   **对应代码:** [onSasl()](stream-connection.ts#L507)（success → 置 `Status.AUTHENTICATED` 并重启流；失败 → [handleFailure()](stream-connection.ts#L448)）
 
 ## 6. 流重启 (Post-SASL Stream Restart)
 
@@ -233,7 +233,7 @@ SASL 认证成功后，必须再次重启 XML 流以清除旧的流上下文，�
         xmlns='jabber:client'
         xmlns:stream='http://etherx.jabber.org/streams'>
     ```
-*   **对应代码:** [onSasl()](stream-connection.ts#L485) 内 success → [sendStreamOpen()](tcp.ts#L271)
+*   **对应代码:** [onSasl()](stream-connection.ts#L507) 内 success → [sendStreamOpen()](tcp.ts#L271)
 
 ## 7. 资源绑定 (Resource Binding)
 
@@ -273,7 +273,7 @@ SASL 认证成功后，必须再次重启 XML 流以清除旧的流上下文，�
         </bind>
     </iq>
     ```
-*   **对应代码:** [onNegotiated()](stream-connection.ts#L516) 预填绑定请求（记录 `bindId`，L530）→ 绑定响应经 [onBinding()](stream-connection.ts#L541) 处理（[route()](stream-connection.ts#L341) 的 `BINDING` 分支）；XEP-0198 恢复被拒时在 `binding` 事件写回 `ctx.outgoing`，由同一处理器代发
+*   **对应代码:** [onNegotiated()](stream-connection.ts#L538) 预填绑定请求（记录 `bindId`，L552）→ 绑定响应经 [onBinding()](stream-connection.ts#L563) 处理（[route()](stream-connection.ts#L362) 的 `BINDING` 分支）；XEP-0198 恢复被拒时在 `binding` 事件写回 `ctx.outgoing`，由同一处理器代发
 
 ## 8. 会话建立 (Session Establishment)
 
@@ -297,7 +297,7 @@ SASL 认证成功后，必须再次重启 XML 流以清除旧的流上下文，�
     ```
 *   **服务器动作 (S:):**
     *   **接收并路由/投递 stanza。**
-*   **对应代码:** 发送 [Connection.send()](../connection.ts#L904)；接收 [route()](stream-connection.ts#L341) 分发 → `TransportSink.onStanza` → [Connection.onMessage()](../connection.ts#L718)
+*   **对应代码:** 发送 [Connection.send()](../connection.ts#L904)；接收 [route()](stream-connection.ts#L362) 分发 → `TransportSink.onStanza` → [Connection.onMessage()](../connection.ts#L718)
 
 ## 10. 流关闭 (Stream Closure)
 
@@ -313,7 +313,7 @@ SASL 认证成功后，必须再次重启 XML 流以清除旧的流上下文，�
     ```xml
     </stream:stream>
     ```
-*   **对应代码:** [disconnect()](stream-connection.ts#L280)（发 `</stream:stream>` 由 [sendStreamClose()](tcp.ts#L280) 完成）、[closeTransport()](tcp.ts#L326)
+*   **对应代码:** [disconnect()](stream-connection.ts#L299)（发 `</stream:stream>` 由 [sendStreamClose()](tcp.ts#L280) 完成）、[closeTransport()](tcp.ts#L326)
 
 ### 关键概念和实现要点
 

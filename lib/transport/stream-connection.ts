@@ -1,7 +1,7 @@
 import { XMPPElement } from "@/ltx";
 import { JID } from "@/JID";
-import { generateSecureNonce } from "@/auth/scram";
-import { SaslClient, SASL_NS, type SaslEvent } from "@/auth/sasl";
+import { generateSecureNonce } from "@/bytes";
+import { SaslClient, type SaslEvent } from "@/auth/sasl";
 import { ProtocolError, XMPPError } from "@/errors";
 import logger from "@/log";
 import { Status, type TransportSink, type TransportSocket } from "./typing";
@@ -9,6 +9,8 @@ import { Pipeline } from "./pipeline";
 
 const log = logger.getLogger("stream");
 
+/** SASL 认证命名空间 (RFC 6120 §6) */
+export const SASL_NS = "urn:ietf:params:xml:ns:xmpp-sasl";
 /** 资源绑定命名空间 (RFC 6120 §7) */
 export const BIND_NS = "urn:ietf:params:xml:ns:xmpp-bind";
 // NOSONAR: RFC 6120 固定的 XML 命名空间标识符，不是网络请求地址。
@@ -42,6 +44,23 @@ export function collectStreamFeatures(features: XMPPElement): Set<string> {
   }
 
   return namespaces;
+}
+
+/**
+ * 构建 SASL `<auth/>` 或 `<response/>` XML (RFC 6120 §6.4)。
+ *
+ * @param localName `auth` 用于首条消息，`response` 用于挑战应答
+ * @param payload Base64 编码的 SASL 载荷，作为元素文本
+ * @param attrs 额外属性（如 `mechanism`）
+ */
+export function buildSaslXml(
+  localName: "auth" | "response",
+  payload: string,
+  attrs?: Record<string, string>,
+): string {
+  const element = XMPPElement.createElementNS(SASL_NS, localName, attrs);
+  element.textContent = payload;
+  return element.toXMLString();
 }
 
 /**
@@ -183,8 +202,8 @@ export abstract class StreamConnection implements TransportSocket {
   streamFeatures: Set<string> = new Set();
   /** 连接管线：全部连接/协商/断开阶段在此流转 */
   readonly pipeline = new Pipeline<TransportPipelineEvents>();
-  /** TCP 与 WebSocket 共用的 SASL 客户端 */
-  protected readonly sasl: SaslClient;
+  /** TCP 与 WebSocket 共用的 SASL 客户端；构造时为占位初始化，每次打开新流在 openStream() 重建 */
+  private sasl: SaslClient;
   /** 资源绑定请求 id，用于匹配响应 */
   private bindId?: string;
   /** 流协商看门狗；非 undefined 表示仍在协商阶段 */
@@ -204,7 +223,7 @@ export abstract class StreamConnection implements TransportSocket {
     this.jid = jid;
     this.password = password;
     this.domain = jid.domain;
-    this.sasl = new SaslClient(jid);
+    this.sasl = new SaslClient(jid.local);
 
     // 认证与绑定流程与传输无关：核心处理器先注册，先于插件的观察/介入处理器执行
     this.pipeline
@@ -331,6 +350,8 @@ export abstract class StreamConnection implements TransportSocket {
   /** 底层传输就绪：发送流开启标签并进入协商起点 */
   protected openStream(): void {
     this.status = Status.CONNECTED;
+    // 每次打开新流都从全新 SASL 会话开始，避免复用上次协商的中间状态
+    this.sasl = new SaslClient(this.jid.local);
     this.sendStreamOpen();
     this.status = Status.STREAM_START;
     // 进入流协商：开始等待首个 features
@@ -462,7 +483,8 @@ export abstract class StreamConnection implements TransportSocket {
       features.getElementsByTagName("mechanism"),
       (element) => element.textContent,
     );
-    return this.sasl.start(mechanisms, this.password);
+    const { mechanism, payload } = this.sasl.start(mechanisms, this.password);
+    return buildSaslXml("auth", payload, { mechanism });
   }
 
   /** 核心处理器：stream:features:mechanisms —— TLS 已建立（升级或直连），开始 SASL 认证 */
@@ -491,7 +513,7 @@ export abstract class StreamConnection implements TransportSocket {
     if (!event) return next();
     const result = await this.sasl.process(event, this.password);
     if (result.type === "send") {
-      ctx.outgoing = result.data;
+      ctx.outgoing = buildSaslXml("response", result.payload);
     } else if (result.type === "success") {
       this.status = Status.AUTHENTICATED;
       // 流重启（RFC 6120 §6.4.5）：服务器会重新发送 features，随后进入绑定
@@ -583,7 +605,6 @@ export abstract class StreamConnection implements TransportSocket {
     this.status = Status.DISCONNECTED;
     this.bindId = undefined;
     this.streamFeatures.clear();
-    this.sasl.reset();
     this.sink.onClose(closeEvent);
   }
 

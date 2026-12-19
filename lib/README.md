@@ -10,10 +10,10 @@
 | `client.ts` | `Client` 类（继承 `Connection`，含便捷方法） |
 | `connection.ts` | 核心：插件注册 / 拦截器 / Stanza 路由 / `sendAsync` |
 | `stanza.ts` | `StanzaBase` / `Iq` / `Message` / `Presence` |
-| `JID.ts` / `errors.ts` / `dns.ts` / `log.ts` / `types.ts` | JID、错误、DNS、日志、公共类型 |
+| `JID.ts` / `errors.ts` / `dns.ts` / `log.ts` / `types.ts` / `bytes.ts` | JID、错误、DNS、日志、公共类型、字节编码与随机数 |
 | `ltx/` | XML 解析引擎（`Parser` / `LtxParser` / `XMPPElement`） |
 | `transport/` | 传输层（TCP/TLS 管线、流协商），见 [transport/README.md](transport/README.md) |
-| `auth/` | SASL/SCRAM 辅助（如 base64 工具） |
+| `auth/` | SASL 状态机与 SCRAM 计算（纯计算，XML 由传输层包装与解析） |
 | `plugins/` | 插件实现（见下） |
 
 > 连接生命周期与状态机见 [LIFECYCLE.md](LIFECYCLE.md)。
@@ -22,7 +22,7 @@
 ## 地址与命名空间
 
 - [JID](JID.ts#L23) 的 `full` 在有 resource 时返回 `bare/resource`，无 resource 时返回 `bare`，不会追加空 `/`。
-- **localpart 一律使用 XEP-0106 转义后的形式**：`JID.parse()` 检测到需转义的字符时自动 `escapeLocal`，库内拿到的都是转义形式——包括 [SASL](auth/sasl.ts#L124) 的 authcid（PLAIN 直接拼 `jid.local`，SCRAM 只在其上再做 RFC 5802 的 `=`/`,` 转义）。未经转义的原始用户名属于 UI 层，不要传进协议代码；需要展示给人时用 `XEP0106.unescapeLocal()`。此约定已与 XSF 确认。
+- **localpart 一律使用 XEP-0106 转义后的形式**：`JID.parse()` 检测到需转义的字符时自动 `escapeLocal`，库内拿到的都是转义形式——包括 [SASL](auth/sasl.ts#L71) 的 authcid（PLAIN 直接拼 `jid.local`，SCRAM 只在其上再做 RFC 5802 的 `=`/`,` 转义）。未经转义的原始用户名属于 UI 层，不要传进协议代码；需要展示给人时用 `XEP0106.unescapeLocal()`。此约定已与 XSF 确认。
 
 ## 已实现的协议
 

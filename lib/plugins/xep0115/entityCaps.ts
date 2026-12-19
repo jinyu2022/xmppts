@@ -1,4 +1,4 @@
-import { arrayBufToBase64 } from "@/auth/scram";
+import { arrayBufToBase64 } from "@/bytes";
 import { XMPPElement } from "@/ltx/Element";
 import type { Identity } from "../xep0030/disco";
 import type { DataForm } from "../xep0004/form";

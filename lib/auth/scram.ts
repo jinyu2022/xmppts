@@ -1,5 +1,20 @@
+import { arrayBufToBase64, generateSecureNonce, utf8ToBase64 } from "@/bytes";
 import logger from "@/log";
+
 const log = logger.getLogger("scram");
+
+/** 各 SCRAM 机制使用的哈希算法与输出位长 */
+const SCRAM_HASHES = {
+  "SCRAM-SHA-1": { hash: "SHA-1", bits: 160 },
+  "SCRAM-SHA-256": { hash: "SHA-256", bits: 256 },
+} as const;
+
+/** 支持的 SCRAM 机制类型 */
+export type ScramMechanism = keyof typeof SCRAM_HASHES;
+
+/** SCRAM 使用的哈希算法名称 */
+type ScramHashName = (typeof SCRAM_HASHES)[ScramMechanism]["hash"];
+
 /**
  * 对两个 ArrayBuffer 进行异或运算
  * @param x 第一个 ArrayBuffer
@@ -7,36 +22,25 @@ const log = logger.getLogger("scram");
  * @returns 异或运算结果的新 ArrayBuffer
  */
 function xorArrayBuffers(x: ArrayBufferLike, y: ArrayBufferLike): ArrayBuffer {
-  // 将输入的 ArrayBuffer 转换为 Uint8Array 以便进行位运算
-  const xIntArray = new Uint8Array(x);
-  const yIntArray = new Uint8Array(y);
-  // 创建新的 Uint8Array 用于存储结果
-  const zIntArray = new Uint8Array(x.byteLength);
-
-  // 逐字节进行异或运算
+  const xBytes = new Uint8Array(x);
+  const yBytes = new Uint8Array(y);
+  const result = new Uint8Array(x.byteLength);
   for (let i = 0; i < x.byteLength; i++) {
-    zIntArray[i] = xIntArray[i] ^ yIntArray[i];
+    result[i] = xBytes[i] ^ yBytes[i];
   }
-
-  // 返回结果的 ArrayBuffer
-  return zIntArray.buffer;
+  return result.buffer;
 }
 
-/**
- * 将字符串转换为 ArrayBuffer
- */
-function stringToArrayBuf(str: string) {
-  const bytes = new TextEncoder().encode(str);
-  return bytes.buffer;
+/** 将字符串按 UTF-8 编码为 ArrayBuffer */
+function stringToArrayBuf(str: string): ArrayBuffer {
+  return new TextEncoder().encode(str).buffer;
 }
 
-function base64ToArrayBuf(str: string) {
+/** 将 Base64 字符串解码为 ArrayBuffer */
+function base64ToArrayBuf(str: string): ArrayBuffer {
   return Uint8Array.from(atob(str), (c) => c.charCodeAt(0)).buffer;
 }
 
-export function arrayBufToBase64(buf: ArrayBuffer) {
-  return btoa(String.fromCharCode.apply(null, Array.from(new Uint8Array(buf))));
-}
 /**
  * 计算客户端证明 (client proof)
  * @param authMessage 认证消息
@@ -44,101 +48,85 @@ export function arrayBufToBase64(buf: ArrayBuffer) {
  * @param hashName 哈希算法名称
  * @returns 客户端证明
  */
-export async function scramClientProof(
+async function scramClientProof(
   authMessage: string,
   clientKey: ArrayBuffer,
-  hashName: string
+  hashName: ScramHashName,
 ) {
-  // 使用指定哈希算法处理客户端密钥
-  const hashedKey = await crypto.subtle.digest(hashName, clientKey);
-  // 导入处理后的密钥
-  const storedKey = await crypto.subtle.importKey(
+  const storedKey = await crypto.subtle.digest(hashName, clientKey);
+  const hmacKey = await crypto.subtle.importKey(
     "raw",
-    hashedKey,
+    storedKey,
     { name: "HMAC", hash: hashName },
     false,
-    ["sign"]
+    ["sign"],
   );
   // 计算客户端签名
   const clientSignature = await crypto.subtle.sign(
     "HMAC",
-    storedKey,
-    stringToArrayBuf(authMessage)
+    hmacKey,
+    stringToArrayBuf(authMessage),
   );
-
-  // 计算并返回客户端证明
   return xorArrayBuffers(clientKey, clientSignature);
 }
 
 /**
- * 此函数将 SASL SCRAM 挑战响应中的信息解析为以下形式的对象，失败时返回 null
- * @example
- * {
- *   nonce: String,
- *   salt:  ArrayBuffer,
- *   iter:  Int
- * }
+ * 解析逗号分隔的 `k=v` 属性串（SCRAM 的 server-first-message、success 载荷等）。
+ * e.g. "v=MEUCIQ...=,r=fyko+d2lbbFgONR..." → { v: "...", r: "..." }
  */
-export function scramParseChallenge(challenge: string) {
-  // 初始化返回值
-  let nonce: string | undefined;
-  let salt: ArrayBuffer | undefined;
-  let iter: number | undefined;
+function parseScramAttributes(payload: string): Record<string, string> {
+  const attributes: Record<string, string> = {};
+  for (const part of payload.split(",")) {
+    const separator = part.indexOf("=");
+    // 跳过没有 '=' 或 key 为空的部分
+    if (separator <= 0) continue;
+    attributes[part.slice(0, separator)] = part.slice(separator + 1);
+  }
+  return attributes;
+}
 
-  // 匹配属性的正则表达式
-  const ATTRIB_PATTERN = /([a-z]+)=([^,]+)(?:,|$)/;
-  let remainingChallenge = challenge;
+/**
+ * 解析 SCRAM server-first-message（RFC 5802 §5.1）。
+ *
+ * @param serverFirstMessage 已 Base64 解码的 server-first-message
+ * @returns nonce、盐值与迭代次数
+ * @throws 缺少必要属性、迭代次数非法、盐值 Base64 非法或出现强制扩展 `m=` 时
+ */
+function scramParseServerFirstMessage(serverFirstMessage: string): {
+  nonce: string;
+  salt: ArrayBuffer;
+  iter: number;
+} {
+  const attributes = parseScramAttributes(serverFirstMessage);
 
-  // 逐个解析属性
-  while (remainingChallenge.length > 0) {
-    const matches = ATTRIB_PATTERN.exec(remainingChallenge);
-    if (!matches) break;
-
-    // 更新剩余字符串
-    remainingChallenge = remainingChallenge.replace(matches[0], "");
-
-    // 根据属性名称处理值
-    switch (matches[1]) {
-      case "r": // nonce
-        nonce = matches[2];
-        break;
-
-      case "s": // salt
-        salt = base64ToArrayBuf(matches[2]);
-        break;
-
-      case "i": // iteration count
-        iter = parseInt(matches[2], 10);
-        break;
-
-      case "m": // mandatory extension
-        log.warn("遇到未知的强制扩展，根据 RFC 5802 规范需要中止");
-        return null;
-
-      default: // optional extension
-        // 非强制扩展，根据 RFC 5802 我们应该忽略它
-        log.warn(`遇到未知的可选扩展，忽略它: ${matches[1]}=${matches[2]}`);
-        break;
+  // 强制扩展 m= 要求客户端必须理解它，不认识就中止（RFC 5802 §5.1）
+  if ("m" in attributes) {
+    throw new Error("SCRAM 挑战包含不支持的强制扩展");
+  }
+  for (const key of Object.keys(attributes)) {
+    if (key !== "r" && key !== "s" && key !== "i") {
+      log.warn(`忽略未知的可选扩展: ${key}=${attributes[key]}`);
     }
   }
 
-  // 验证必要字段
-  if (!nonce) {
-    log.warn("服务器未提供 nonce");
-    return null;
-  }
-
-  if (!salt) {
-    log.warn("服务器未提供有效的盐值");
-    return null;
-  }
-  if (!iter) {
-    log.warn("服务器未提供迭代次数");
-    return null;
+  const { r: nonce, s: saltText, i: iterText } = attributes;
+  if (!nonce) throw new Error("SCRAM 挑战缺少 nonce");
+  if (!saltText) throw new Error("SCRAM 挑战缺少盐值");
+  if (iterText === undefined) throw new Error("SCRAM 挑战缺少迭代次数");
+  const iter = Number(iterText);
+  if (!Number.isInteger(iter) || iter <= 0) {
+    throw new Error("SCRAM 挑战的迭代次数非法");
   }
   // RFC 5802 未强制客户端设阈值，小于 4096 仅告警不拒绝
   if (iter < 4096) {
     log.warn(`迭代次数 ${iter} 小于常见最小值 4096，继续认证`);
+  }
+
+  let salt: ArrayBuffer;
+  try {
+    salt = base64ToArrayBuf(saltText);
+  } catch {
+    throw new Error("无法解析 SCRAM 挑战：盐值非法 Base64");
   }
 
   return { nonce, salt, iter };
@@ -146,23 +134,20 @@ export function scramParseChallenge(challenge: string) {
 
 /**
  * 给定字符串密码、哈希名称和位长度，派生客户端和服务器密钥。
- * 返回以下形式的对象：
- * @example
- * { ck: ArrayBuffer, // 客户端密钥
- *   sk: ArrayBuffer, // 服务器密钥
- * }
+ *
  * @param password 密码
  * @param salt 盐值
  * @param iter 迭代次数
  * @param hashName 哈希算法名称
  * @param hashBits 哈希算法位长度
+ * @returns `clientKey` 与 `serverKey`（RFC 5802 §3 的 ClientKey / ServerKey）
  */
-export async function scramDeriveKeys(
+async function scramDeriveKeys(
   password: string,
   salt: ArrayBuffer,
   iter: number,
-  hashName: string,
-  hashBits: number
+  hashName: ScramHashName,
+  hashBits: number,
 ) {
   const saltedPasswordBits = await crypto.subtle.deriveBits(
     { name: "PBKDF2", salt: salt, iterations: iter, hash: { name: hashName } },
@@ -171,42 +156,42 @@ export async function scramDeriveKeys(
       stringToArrayBuf(password),
       "PBKDF2",
       false,
-      ["deriveBits"]
+      ["deriveBits"],
     ),
-    hashBits
+    hashBits,
   );
   const saltedPassword = await crypto.subtle.importKey(
     "raw",
     saltedPasswordBits,
     { name: "HMAC", hash: hashName },
     false,
-    ["sign"]
+    ["sign"],
   );
 
   return {
-    ck: await crypto.subtle.sign(
+    clientKey: await crypto.subtle.sign(
       "HMAC",
       saltedPassword,
-      stringToArrayBuf("Client Key")
+      stringToArrayBuf("Client Key"),
     ),
-    sk: await crypto.subtle.sign(
+    serverKey: await crypto.subtle.sign(
       "HMAC",
       saltedPassword,
-      stringToArrayBuf("Server Key")
+      stringToArrayBuf("Server Key"),
     ),
   };
 }
 
 /**
- * 计算服务器签名
+ * 计算服务器签名（ServerSignature）。
  * @param authMessage 认证消息
  * @param serverKey 服务器密钥
- * @param hashName 哈希算法名称 (如 'SHA-1', 'SHA-256' 等)
+ * @param hashName 哈希算法名称
  */
-export async function scramServerSign(
+async function scramServerSignature(
   authMessage: string,
   serverKey: ArrayBuffer,
-  hashName: string
+  hashName: ScramHashName,
 ) {
   // 导入服务器密钥用于 HMAC 运算
   const importedServerKey = await crypto.subtle.importKey(
@@ -214,75 +199,121 @@ export async function scramServerSign(
     serverKey,
     { name: "HMAC", hash: hashName },
     false,
-    ["sign"]
+    ["sign"],
   );
 
   // 使用 HMAC 计算服务器签名
   return crypto.subtle.sign(
     "HMAC",
     importedServerKey,
-    stringToArrayBuf(authMessage)
+    stringToArrayBuf(authMessage),
   );
 }
 
 /**
- * 生成指定长度的随机数
- * @param length 需要的随机数长度，默认为 16
- * @returns 随机数
+ * 构造 SCRAM client-first-message（RFC 5802 §5.1）。
+ *
+ * @param username 认证用户名（库内转义后的 localpart）
+ * @returns `clientFirstMessageBare` 不含 gs2-header，计算 AuthMessage 时需要；
+ *   `payload` 为 Base64 编码的完整 client-first-message（含 gs2-header `n,,`）
  */
-export function generateSecureNonce(length: number = 16) {
-  // 生成随机字节
-  const array = new Uint8Array(length);
-  // 转换为 base64 并移除特殊字符
-  return arrayBufToBase64(crypto.getRandomValues(array).buffer)
+export function scramClientFirstMessage(username: string): {
+  clientFirstMessageBare: string;
+  payload: string;
+} {
+  // RFC 5802 §5.1：用户名中的 = 与 , 需转义，否则服务端按属性分隔符解析会截断
+  const escapedUsername = username.replace(/=/g, "=3D").replace(/,/g, "=2C");
+  const clientFirstMessageBare = `n=${escapedUsername},r=${generateSecureNonce()}`;
+  // 完整 client-first-message 包含 gs2-header (n,,) + client-first-message-bare
+  return {
+    clientFirstMessageBare,
+    payload: utf8ToBase64(`n,,${clientFirstMessageBare}`),
+  };
 }
 
-/** 应对挑战
- * @param username 用户名
- * @param password 密码
- * @param challenge 挑战原文，不需要解码
- * @param mechanism 机制
+/**
+ * 根据服务器 challenge 计算 client-final-message 与服务器签名。
+ *
+ * @param password 明文密码
+ * @param challenge Base64 编码的 server-first-message
+ * @param clientFirstMessageBare 已发送的 client-first-message-bare
+ * @param mechanism 协商的机制
+ * @returns `clientResponse` 为 Base64 编码的 client-final-message，
+ *   `serverSignature` 为本地推导的 ServerSignature，用于校验 success 中的 `v=`
  */
 export async function scramResponse(
   password: string,
   challenge: string,
   clientFirstMessageBare: string,
-  mechanism: "SCRAM-SHA-1"
-) {
-  const mechanismToHash = {
-    "SCRAM-SHA-1": "SHA-1",
-    // "SCRAM-SHA-256": "SHA-256",
-  } as const;
+  mechanism: ScramMechanism,
+): Promise<{ clientResponse: string; serverSignature: string }> {
+  // 机制来自 SASL_MECHANISMS 白名单，守卫仅防御 JS 调用方传入未知机制
+  if (!Object.hasOwn(SCRAM_HASHES, mechanism)) {
+    throw new Error(`不支持的 SCRAM 机制: ${mechanism}`);
+  }
+  const { hash: hashName, bits } = SCRAM_HASHES[mechanism];
+  let serverFirstMessage: string;
+  try {
+    serverFirstMessage = atob(challenge);
+  } catch {
+    throw new Error("无法解析 SCRAM 挑战：非法 Base64");
+  }
+  const { nonce, salt, iter } = scramParseServerFirstMessage(serverFirstMessage);
 
-  const hashName = mechanismToHash[mechanism];
-  if (!hashName) throw new Error(`Unsupported mechanism: ${mechanism}`);
-  const decodedChallenge = atob(challenge);
-  const parsedChallenge = scramParseChallenge(decodedChallenge);
-  if (!parsedChallenge) throw new Error("无法解析 SCRAM 挑战");
-  
-  const { nonce, salt, iter } = parsedChallenge;
   // RFC 5802 §5.1：客户端必须验证服务器 nonce 以客户端 nonce 开头，防中间人
-  const clientNonce = /,r=([^,]+)$/.exec(clientFirstMessageBare)?.[1];
-  if (clientNonce && !nonce.startsWith(clientNonce)) {
+  const clientNonce = parseScramAttributes(clientFirstMessageBare).r;
+  if (!clientNonce) throw new Error("client-first-message 缺少客户端 nonce");
+  if (!nonce.startsWith(clientNonce)) {
     throw new Error("服务器 nonce 未以客户端 nonce 开头");
   }
-  const clientFinalMessageBare = `c=biws,r=${nonce}`;
-  const authMessage = `${clientFirstMessageBare},${decodedChallenge},${clientFinalMessageBare}`;
-  
-  const hashLengthMap = {
-    "SHA-1": 160,
-    // "SHA-256": 256,
-    // "SHA-384": 384,
-    // "SHA-512": 512,
-  } as const;
 
-  const { ck, sk } = await scramDeriveKeys(password, salt, iter, hashName, hashLengthMap[hashName]);
-  const [clientProof, serverProof] = await Promise.all([
-    scramClientProof(authMessage, ck, hashName),
-    scramServerSign(authMessage, sk, hashName)
+  const clientFinalMessageBare = `c=biws,r=${nonce}`;
+  const authMessage = `${clientFirstMessageBare},${serverFirstMessage},${clientFinalMessageBare}`;
+  const { clientKey, serverKey } = await scramDeriveKeys(
+    password,
+    salt,
+    iter,
+    hashName,
+    bits,
+  );
+  const [clientProof, serverSignature] = await Promise.all([
+    scramClientProof(authMessage, clientKey, hashName),
+    scramServerSignature(authMessage, serverKey, hashName),
   ]);
   return {
-    clientResponse: btoa(`${clientFinalMessageBare},p=${arrayBufToBase64(clientProof)}`),
-    serverProof: arrayBufToBase64(serverProof)
+    clientResponse: btoa(
+      `${clientFinalMessageBare},p=${arrayBufToBase64(clientProof)}`,
+    ),
+    serverSignature: arrayBufToBase64(serverSignature),
+  };
+}
+
+/**
+ * 校验 SCRAM server-final-message 中的服务器签名（RFC 5802 §5.1）。
+ *
+ * @param successPayload success 节的文本载荷（Base64 编码的 server-final-message）
+ * @param expectedSignature 本地推导的 ServerSignature
+ * @throws 载荷为空、Base64 非法、缺少 `v=` 或签名不匹配时
+ */
+export function scramVerifyServerSignature(
+  successPayload: string,
+  expectedSignature: string,
+): void {
+  if (!successPayload) throw new Error("无法解析服务器签名：空 success 载荷");
+
+  // server-final-message 是 Base64 编码的 "v=签名,r=nonce" 属性串
+  let decoded: string;
+  try {
+    decoded = atob(successPayload);
+  } catch {
+    throw new Error("无法解析服务器签名：非法 Base64");
+  }
+
+  // 属性格式：v=base64signature,r=...,p=...
+  const signature = parseScramAttributes(decoded).v;
+  if (!signature) throw new Error("无法解析服务器签名：缺少 v=");
+  // 验证服务器签名与本地计算结果一致，防止中间人篡改
+  if (signature !== expectedSignature) {
+    throw new Error("服务器签名不匹配");
   }
 }
