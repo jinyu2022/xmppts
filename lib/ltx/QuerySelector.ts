@@ -127,24 +127,33 @@ export default class QuerySelector {
    */
   public static matches(element: XMPPElement, selector: string): boolean {
     const groups = this.parse(selector, "matches");
-    return groups.some((group) =>
-      this.matchesSelector(element, group, element, group.length - 1),
-    );
+    // 不用 some()：其回调闭包每次调用都要捕获 this/element 并分配上下文；for...of 不分配闭包
+    for (const group of groups) {
+      // 单步选择器直接匹配，省去 matchesSelector 的递归调用（与 querySelector 的快速路径一致）
+      const matched =
+        group.length === 1
+          ? this.matchesItem(element, group[0], element)
+          : this.matchesSelector(element, group, element, group.length - 1);
+      if (matched) {
+        return true;
+      }
+    }
+    return false;
   }
 
-  /** 校验并解析选择器为选择器组列表（命中缓存则跳过解析） */
+  /** 校验并解析选择器为选择器组列表（先查缓存，命中则跳过校验与解析） */
   private static parse(selector: string, method: string): SelectorItem[][] {
     // JS 调用方可能不传参，按 happy-dom 语义把 undefined 当字符串处理
     const value = String(selector);
+    const cached = this.parseCache.get(value);
+    if (cached) {
+      return cached;
+    }
     if (!value.trim()) {
       throw new DOMException(
         `Failed to execute '${method}' on 'XMPPElement': The provided selector is empty.`,
         "SyntaxError",
       );
-    }
-    const cached = this.parseCache.get(value);
-    if (cached) {
-      return cached;
     }
     const groups = this.parseSelectorList(value, method);
     if (this.parseCache.size >= 1000) {

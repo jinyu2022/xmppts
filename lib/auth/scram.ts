@@ -90,7 +90,7 @@ function parseScramAttributes(payload: string): Record<string, string> {
  *
  * @param serverFirstMessage 已 Base64 解码的 server-first-message
  * @returns nonce、盐值与迭代次数
- * @throws 缺少必要属性、迭代次数非法、盐值 Base64 非法或出现强制扩展 `m=` 时
+ * @throws 缺少必要属性、迭代次数非法或超过上限、盐值 Base64 非法或出现强制扩展 `m=` 时
  */
 function scramParseServerFirstMessage(serverFirstMessage: string): {
   nonce: string;
@@ -113,9 +113,14 @@ function scramParseServerFirstMessage(serverFirstMessage: string): {
   if (!nonce) throw new Error("SCRAM 挑战缺少 nonce");
   if (!saltText) throw new Error("SCRAM 挑战缺少盐值");
   if (iterText === undefined) throw new Error("SCRAM 挑战缺少迭代次数");
-  const iter = Number(iterText);
-  if (!Number.isInteger(iter) || iter <= 0) {
+  // RFC 5802 §7：posit-number = %x31-39 *DIGIT，拒绝科学计数法、正号、前导零
+  if (!/^[1-9]\d*$/.test(iterText)) {
     throw new Error("SCRAM 挑战的迭代次数非法");
+  }
+  const iter = Number(iterText);
+  // 上限防恶意或误配服务端用超大值让 PBKDF2 长时间占用 CPU（RFC 5802 §9）；1e6 覆盖常见高迭代配置
+  if (iter > 1_000_000) {
+    throw new Error(`SCRAM 挑战的迭代次数 ${iter} 超过上限 1000000`);
   }
   // RFC 5802 未强制客户端设阈值，小于 4096 仅告警不拒绝
   if (iter < 4096) {

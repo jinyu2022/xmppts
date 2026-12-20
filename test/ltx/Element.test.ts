@@ -644,6 +644,13 @@ describe('XMPPElement', () => {
       expect(a.matches('a + b')).toBe(false);
     });
 
+    it('逗号分隔的多组选择器任一组命中即返回 true', () => {
+      const { a, b } = build();
+      expect(b.matches('c, b')).toBe(true);
+      expect(b.matches('c, a > b')).toBe(true);
+      expect(a.matches('b, c')).toBe(false);
+    });
+
     it('空字符串抛 SyntaxError', () => {
       const { b } = build();
       expect(() => b.matches('')).toThrowError(

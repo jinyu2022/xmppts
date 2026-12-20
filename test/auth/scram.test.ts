@@ -176,11 +176,33 @@ describe("scramResponse challenge 解析", () => {
   });
 
   it("迭代次数不是 ABNF 正整数时抛错", async () => {
-    for (const bad of ["4096abc", "0x10", "1e3", " 4096"]) {
+    for (const bad of [
+      "4096abc",
+      "0x10",
+      "1e3",
+      " 4096",
+      "+4096",
+      "04096",
+      "4096.0",
+      "0",
+      "-1",
+      "",
+    ]) {
       await expect(
         respond(`r=${SERVER_NONCE},s=${SALT_B64},i=${bad}`),
       ).rejects.toThrow("迭代次数非法");
     }
+  });
+
+  it("迭代次数超过上限时抛错，等于上限时仍可继续认证", async () => {
+    for (const bad of ["1000001", "100000000", "9".repeat(400)]) {
+      await expect(
+        respond(`r=${SERVER_NONCE},s=${SALT_B64},i=${bad}`),
+      ).rejects.toThrow("超过上限");
+    }
+    await expect(
+      respond(`r=${SERVER_NONCE},s=${SALT_B64},i=1000000`),
+    ).resolves.toBeDefined();
   });
 
   it("遇到强制扩展 m= 抛错，未知可选扩展被忽略", async () => {

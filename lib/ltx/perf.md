@@ -2,7 +2,7 @@
 
 审阅对象：[Element.ts](Element.ts)、[LtxParser.ts](LtxParser.ts)、[Parser.ts](Parser.ts)、[escape.ts](escape.ts)、[QuerySelector.ts](QuerySelector.ts)、[XMPPElementCollection.ts](XMPPElementCollection.ts)
 
-复核日期：2026-10-18。测量语料为 RFC/XEP 规范文档。
+复核日期：2026-12-20（初版 2026-10-18）。测量语料为 RFC/XEP 规范文档。2026-12-20 复核针对待修问题中的候选做了同进程 A/B 实测，未重跑全量基线。
 
 ## 基准方法与语料
 
@@ -135,29 +135,12 @@
 
 ## 待修问题（按修复成本 → 绝对收益排序）
 
-**先说结论**：解析主干没有算法性陷阱（分片粒度影响 < 16%，无 O(n²)）。当前剩余收益最大的是 `toXMLString` 的逐层拼串、建树侧属性表冻结，以及 `children` 的按需过滤。
+**先说结论**：解析主干没有算法性陷阱（分片粒度影响 < 16%，无 O(n²)）。2026-12-20 的 A/B 复核放弃了原 C4（`_write` 回调合并，实测负优化），实施了 3 项零行为变化的微优化，memoization 因普通路径代价不实施（见下文）。
 
-排序原则：一级是"改起来没成本"的，先清掉；二级是"绝对收益最大"的，改动面中等但值得排期；三级与设计项只登记，不排期。
+排序原则：原一级（低成本）项已清空（C4 实测放弃，见三级）；以下二级是"绝对收益最大"的，改动面中等但值得排期；三级与设计项只登记，不排期。
 
 > **口径**：本节带"配对"字样的数字来自 2026-10 的《ts/ltx 真实 XMPP 环境性能审阅报告》（37 条规范 stanza、2 MiB 真实会话、子进程隔离、轮转交错 + 配对比值、95% 门槛），与上文用的是不同 harness——**比值可用，绝对值不可与上文任何表混比**。该报告的结论已全部并入本文，其复现脚本（`ts-perf-audit/`、`bench-driver.mjs`、`results/all.json`）随工程布局迁移已不存在，原报告文件可以删除。
 
-### 一级：低成本（≤10 行，行为不变）
-
-#### C4 · `write(writer)` 每个属性 5 次回调
-
-位置：[Element.ts#L603-L613](Element.ts#L603-L613)
-
-```ts
-writer(" ");
-writer(k);
-writer('="');
-writer(escapeXML(v));
-writer('"');
-```
-
-每个属性 5 次调用，一条 8 属性的 stanza 就是 40 次。实测 `write(writer)` 在 `CHAT_MSG`（4 元素、8 属性）上 1 502 ns。
-
-修法：把 ` k="v"` 一次拼好、单次 `writer(...)`。收益：每次回调估算 10 ns 量级，8 属性省 32 次调用约 −320 ns/条（该语料 `toXMLString` 2 048 ns 可作上限参照）。行为不变。
 
 ### 二级：绝对收益最大（改动面中等）
 
@@ -202,12 +185,28 @@ perf 实测（`FORM`）：`children` 85 ns，`firstElementChild` 10 ns。200 子
 
 修法：**库内不缓存**——lib 中每个元素的 `children` 基本只读一次（12 处调用均为一次性遍历/转换），缓存只会给每个节点增加字段与维护成本。热路径优先用零分配的 `childNodes`、`firstElementChild`、`childElementCount`；需要 DOM 风格集合时才用 `children`。
 
+### 2026-12-20 实测复核
+
+同进程交替 A/B（9 轮取最小、每轮 50 ms，先校验新旧输出一致），语料为 `MSG`、`BIG` 与 `chain(60)`。每行为该候选相对同一原始基线的独立 A/B，未叠加：
+
+| 候选 | 用例 | 优化前 | 优化后 | 结论 |
+| --- | --- | ---: | ---: | --- |
+| `matches()` 的 `groups.some(闭包)` 改 for...of 循环（[QuerySelector.ts#L128](QuerySelector.ts#L128)，已实施） | `matches('[type="chat"]')` / `matches('message > body')` | 52 / 78 ns | 42 / 67 ns | 快 15%~18%（两轮一致）；本质是省掉每次调用分配捕获 `this`/`element` 的回调闭包，`some` 内置本身不慢 |
+| `matches()` 单步选择器直接走 `matchesItem`（已实施） | `matches('[type="chat"]')` | 51.8 ns | 48.3 ns | 快约 7%；省去 `matchesSelector` 的调用（与 `querySelector` 快速路径一致） |
+| `unescapeXMLText` 正则字面量提为模块常量（[escape.ts#L52](escape.ts#L52)，已实施） | 数字实体（输入规模与上文 24 字符用例不同） | 826 ns | 789 ns | 快 3%~4%（两轮一致）；命名实体约 2%；绝对值不可与上文「反转义」表混比 |
+| `matchesItem` 解析期预计算 tag 匹配模式（不实施） | `querySelectorAll('item')` / `'item > x'`（BIG） | 8.3 / 10.9 µs | 6.7 / 9.7 µs | 快 14%~20% / 8%~11%；但需把 `tag` 字符串改成带类型的预编译结构（新增字段或对象），收益不抵数据结构复杂度，按 KISS 保留原字符串编码 |
+| `matchesSelector` 加 memoization（不实施） | `matches('z * * * * *')` depth-60 | 139 ms | 73 µs | 最坏路径快约 1900×；但普通路径每调用建 Map 慢 2~4×，须按条件启用（如长后代链），实际触发条件苛刻 |
+
+`matches` 相关改动叠加后（同法复测，语料为 `CHAT_MSG` 的 message 元素）：`matches('[type="chat"]')` 46.4 → 35.7 ns（约 −23%），`matches('message > body')` 76.8 → 64.2 ns（约 −16%）；`perf.test.ts` 的 `querySelector` 基准无回退。
+
 ### 三级：低收益，暂不处理
 
+- **`write(writer)` 每个属性 5 次回调（原 C4，2026-12-20 实测放弃）**：把 ` k="v"` 合并成单次 `writer(...)` 后，`write(writer)` 在 `MSG` 上从 991 ns 变慢到 1 298 ns（+31%，9 轮 A/B 取最小，cv 3.0%/6.1%），`BIG` 慢 11%；`toXMLString` 无缩进为 -3.4%~+1.5%（噪声内），缩进场景不稳定（`BIG` 慢 11%，缩进外提的隔离对比反而慢 24%）。原因：原估算按每次回调 10 ns，但 V8 内联后 8 属性 40 次空回调共 6.8 ns（不到 0.2 ns/次）；而 `" " + k + '="' + escapeXML(v) + '"'` 每属性 4 次 `+` 的 cons string 分配约 31.5 ns/属性（8 属性约 252 ns）。回调便宜时合并净负；只有 `result += chunk` 这类回调下属性段快约 11%，整条消息仅约 3%。
+- **跳过 `EMPTY_ATTRS` 的重复 `Object.freeze`、`getElementsByTagName`/`getElementsByTagNameNS` 通配符判断外提**：2026-12-20 实测无收益（`Parser.parse`/SAX/会话流 ±4% 噪声内；查询 ±2%，NS 用例 +8.6% 噪声）。
 - **序列化不要收集到数组再 `join`**：配对实测比现状慢 41.9%（87.70 → 124.89 µs）。要往 socket 直接写就用 `write(writer)`。
 - **`getElementsByTagName` 不要改成显式栈**：配对实测迭代版比递归版慢 11.1%（2.169 → 2.402 µs，门槛 ±4.57%）。深树栈溢出属已知限制（XMPP 深度 ≤ 8，实际不触发），不要在热路径上做这次改写。
 - **`namespaceURI` 每次上溯、无缓存**：深度 5 约 25 ns（bench），XMPP 报文深度 ≤ 8，一次全树 NS 查询在真实语料上是 0.7~1.0 µs（见上文「查询」表）。缓存要处理节点移动、祖先增删 `xmlns` 的失效，收益不抵复杂度。
-- **兄弟轴 O(k²)**：[Element.ts#L282-L295](Element.ts#L282-L295) 的 `previousElementSibling` 与 [#L297-L310](Element.ts#L297-L310) 的 `nextElementSibling` 都用 `_childNodes.indexOf(this)` 定位，每次 O(兄弟数)；`~` 组合符的链式收集（[QuerySelector.ts#L194-L206](QuerySelector.ts#L194-L206)）因此是 O(k²)。`lib/` 全量搜索无 `+` / `~` 调用点，先登记：修法可选元素级缓存"子元素数组 + 兄弟下标"，或把 `~` 分支改成一次线性扫描。
+- **兄弟轴 O(k²)**：[Element.ts#L282-L295](Element.ts#L282-L295) 的 `previousElementSibling` 与 [#L297-L310](Element.ts#L297-L310) 的 `nextElementSibling` 都用 `_childNodes.indexOf(this)` 定位，每次 O(兄弟数)；`~` 组合符的链式收集（[QuerySelector.ts#L203-L215](QuerySelector.ts#L203-L215)）因此是 O(k²)。`lib/` 全量搜索无 `+` / `~` 调用点，先登记：修法可选元素级缓存"子元素数组 + 兄弟下标"，或把 `~` 分支改成一次线性扫描。
 - **相邻文本节点不合并**：与 DOM 语义一致（真 DOM 也不自动合并，需 `normalize()`），且只在"注释/指令/CDATA 夹在文本之间"或调用方多次 `append` 时产生，属非缺陷。
 - **`createElement` 走 null-proto 逐键写入**（6 属性 758 ns；bench 4 属性 324.6 ns）：换取的是 `__proto__` / `constructor` 这类属性名的安全，代价约 +53 ns/属性，而且只有出站构造路径付（解析路径已接管冻结表）。
 - **`_findNS` / 遍历改迭代**：只对深树值钱（XMPP 深度 ≤ 8），且注意上一条的配对结论（无脑迭代化可能更慢）。深链栈溢出属已知限制。
@@ -218,7 +217,7 @@ perf 实测（`FORM`）：`children` 85 ns，`firstElementChild` 10 ns。200 子
 
 ### 设计项（策略决定，与缺陷修复解耦）
 
-- **跨块 remainder 每次重拼**（[LtxParser.ts#L112](LtxParser.ts#L112)、[#L338](LtxParser.ts#L338)）：长文本跨多个小块且块内无 `<` 时，每次 `write` 都把旧 remainder 与新块拼成 ConsString，随后 fast-path 的 `indexOf` 触发扁平化，总复制量 ∝ N²/块长。真实语料下不显形——`SESSION` 27 KB 切 16 KB × 2 块，分块 SAX 比整块慢约 8%（495 927 → 538 250 ns），建树两侧差异在噪声内（653 286 / 640 955 ns）。要处理的前提是先确认实际读块尺寸（socket / TLS 记录），块越小放大越厉害。
+- **跨块 remainder 每次重拼**（[LtxParser.ts#L112](LtxParser.ts#L112)、[#L356](LtxParser.ts#L356)）：长文本跨多个小块且块内无 `<` 时，每次 `write` 都把旧 remainder 与新块拼成 ConsString，随后 fast-path 的 `indexOf` 触发扁平化，总复制量 ∝ N²/块长。真实语料下不显形——`SESSION` 27 KB 切 16 KB × 2 块，分块 SAX 比整块慢约 8%（495 927 → 538 250 ns），建树两侧差异在噪声内（653 286 / 640 955 ns）。要处理的前提是先确认实际读块尺寸（socket / TLS 记录），块越小放大越厉害。
 - **输入资源上限**：单 stanza 大小 / 嵌套深度 / 未完成 token 长度，目前都没有限制。这是策略决定，不是性能缺陷。
 - **查询结果缓存**：happy-dom 用 per-node 结果缓存 + 失效广播。是否值得做取决于插件对同一条 stanza 的重复查询频率——先量再定，现在没有数据支持。
 

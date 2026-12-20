@@ -45,6 +45,12 @@ const unescapeXMLTable = {
   "&apos;": "'",
 } as const;
 
+/** 数字字符引用格式校验；模块级复用，避免每次调用新建正则 */
+const NUMERIC_ENTITY_RE = /^&#(?:\d+|x[0-9a-fA-F]+);$/;
+
+/** 文本中可还原的实体；全局正则在 replace 中每次都会重置 lastIndex，无重入 */
+const TEXT_ENTITY_RE = /&(amp|#38|lt|#60|gt|#62|#x26|#x3c|#x3e);/g;
+
 /**
  * 替换匹配到的 XML 实体为对应的字符
  *
@@ -57,7 +63,7 @@ const unescapeXMLTable = {
 function unescapeXMLReplace(match: string): string {
   // 处理数字字符引用 (&#nnn; 或 &#xnnn;)
   if (match.startsWith("&#")) {
-    if (!/^&#(?:\d+|x[0-9a-fA-F]+);$/.test(match)) {
+    if (!NUMERIC_ENTITY_RE.test(match)) {
       throw new Error("Illegal XML entity " + match);
     }
     const isHex = match.startsWith("&#x");
@@ -126,8 +132,5 @@ export function escapeXMLText(s: string): string {
  */
 export function unescapeXMLText(s: string): string {
   // 仅处理文本中常见的实体，包括数字实体
-  return s.replace(
-    /&(amp|#38|lt|#60|gt|#62|#x26|#x3c|#x3e);/g,
-    unescapeXMLReplace
-  );
+  return s.replace(TEXT_ENTITY_RE, unescapeXMLReplace);
 }

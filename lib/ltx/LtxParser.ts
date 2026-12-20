@@ -55,7 +55,7 @@ interface LtxParserEvents {
 export class LtxParser extends Emitter<LtxParserEvents> {
   private state: number = STATE_TEXT;
   private remainder: string | null = null;
-  /** 下次 write 时从 remainder 开头重新扫描（其中可能含有未完成的 CDATA/`<!` 前缀） */
+  /** 下次 write 时从 remainder 开头重新扫描（其中可能含有未完成的 CDATA/`<!` 前缀或指令结尾的 `?`） */
   private parseRemainder: boolean = false;
   private tagName: string | undefined;
   /** 当前标签的属性表；无属性时指向共享的 EMPTY_ATTRS，首个属性值才分配新表 */
@@ -178,6 +178,22 @@ export class LtxParser extends Emitter<LtxParserEvents> {
           }
           break;
         }
+        case STATE_IGNORE_INSTRUCTION: {
+          // 处理指令/XML 声明：跳到 '?>' 结尾
+          const endInstruction = currentData.indexOf("?>", pos);
+          if (endInstruction !== -1) {
+            pos = endInstruction + 1; // 指向 '>' 字符
+          } else if (currentData.endsWith("?")) {
+            // 块尾是 '?'：可能是跨块 '?>' 的前缀，保留到下一次 write 重新扫描
+            this.remainder = "?";
+            this.parseRemainder = true;
+            break scan;
+          } else {
+            // 块内已无 '?>'：结束本块扫描
+            break scan;
+          }
+          break;
+        }
         // No default
       }
 
@@ -245,7 +261,7 @@ export class LtxParser extends Emitter<LtxParserEvents> {
           } else if (c === 63 /* ? */) {
             // 处理指令（<? ... ?>），忽略直到 '?>'。
             // 唯一合法的是开头的 XML 声明（RFC 6120 §11.5）；其余处理指令 §11.1 列为受限 XML。
-            // 关闭符 '?>' 可能被 TCP 分块切开，本次检测只回看当前块，跨块情况见 debug.md CORR-001。
+            // 跨块的 '?>' 由 STATE_IGNORE_INSTRUCTION 的快速跳过分支保留块尾 '?' 处理。
             this.recordStart = undefined;
             this.state = STATE_IGNORE_INSTRUCTION;
           } else if (c <= 32 || c === 47 /* / */ || c === 62 /* > */) {

@@ -167,6 +167,34 @@ describe("LtxParser", () => {
     ]);
   });
 
+  it("XML 声明的 ?> 跨 chunk 分片时可识别，后续元素正常解析", () => {
+    const xml = `<?xml version='1.0'?><stream:stream xmlns:stream='http://etherx.jabber.org/streams'><a/></stream:stream>`;
+    const expected: Event[] = [
+      {
+        type: "start",
+        tag: "stream:stream",
+        attrs: { "xmlns:stream": "http://etherx.jabber.org/streams" },
+      },
+      { type: "start", tag: "a", attrs: {} },
+      { type: "end", tag: "a", selfClosing: true },
+      { type: "end", tag: "stream:stream", selfClosing: false },
+    ];
+    // 逐字符分片必然把 '?' 和 '>' 分开
+    expect(collect(xml, 1)).toEqual(expected);
+    expect(collect(xml)).toEqual(expected);
+  });
+
+  it("处理指令内容含 '?' 时跨 chunk 分片不丢后续内容", () => {
+    const xml = `<?pi a?b?>text<a/>`;
+    const expected: Event[] = [
+      { type: "text", text: "text" },
+      { type: "start", tag: "a", attrs: {} },
+      { type: "end", tag: "a", selfClosing: true },
+    ];
+    expect(collect(xml, 1)).toEqual(expected);
+    expect(collect(xml)).toEqual(expected);
+  });
+
   it("空文本不触发 text 事件", () => {
     const onText = vi.fn();
     const parser = new LtxParser();
