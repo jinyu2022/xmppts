@@ -5,6 +5,7 @@ import { XMPPElement } from "../lib/ltx/Element";
 import { Parser } from "../lib/ltx/Parser";
 import { Iq, Message } from "../lib/stanza";
 import { ProtocolError } from "../lib/errors";
+import logger from "../lib/log";
 import { Pubsub } from "../lib/plugins/xep0060/pubsub";
 import XEP0060 from "../lib/plugins/xep0060";
 import { XEP0297 } from "../lib/plugins/XEP0297";
@@ -59,10 +60,10 @@ async function assemble(connection: Connection): Promise<string[]> {
     instantiatePlugins(): Promise<void>;
   };
   await lifecycle.instantiatePlugins();
-  const { pendingPlugins } = connection as unknown as {
-    pendingPlugins: Map<string, unknown>;
+  const { pluginInstances } = connection as unknown as {
+    pluginInstances: Map<string, unknown>;
   };
-  return [...pendingPlugins.keys()];
+  return [...pluginInstances.keys()];
 }
 
 /** 构造只记录装配顺序的最小插件 */
@@ -591,24 +592,25 @@ describe("Connection（单元测试，假传输层）", () => {
     transport.sink.onClose();
 
     expect(events).toEqual(["session:start", "session:end"]);
-    // 真断开后 _cleanup 清空全部监听器
+    // 真断开后 finishSession 清空全部监听器
     expect(connection.listenerCount("session:start")).toBe(0);
   });
 
-  it("onBound(true) 先调插件 onSessionBound 再派发事件，流恢复跳过钩子", () => {
+  it("onBound(true) 先调插件 onSessionBound 再派发事件，流恢复跳过钩子", async () => {
     const { connection, transport } = setup({}, false);
     const events: string[] = [];
-    /** 记录钩子被调用时的会话状态，验证钩子内可直接发 stanza */
-    const plugin = {
-      onSessionBound: () =>
-        events.push(`plugin:active=${connection.isSessionActive}`),
-    };
     class ProbePlugin {
       static readonly dependencies = [] as const;
       init() {}
+      /** 记录钩子被调用时的会话状态，验证钩子内可直接发 stanza */
+      onSessionBound() {
+        events.push(`plugin:active=${connection.isSessionActive}`);
+      }
     }
     connection.registerPlugin("Probe", ProbePlugin as never);
-    (connection as unknown as Record<string, unknown>).Probe = plugin;
+    await (connection as unknown as {
+      instantiatePlugins(): Promise<void>;
+    }).instantiatePlugins();
 
     connection.on("session:start", () => events.push("session:start"));
     connection.on("reconnected", () => events.push("reconnected"));
@@ -630,27 +632,28 @@ describe("Connection（单元测试，假传输层）", () => {
     ]);
   });
 
-  it("onBound(true) 抛错的插件不影响其余插件与生命周期事件", () => {
+  it("onBound(true) 抛错的插件不影响其余插件与生命周期事件", async () => {
     const { connection, transport } = setup({}, false);
     const calls: string[] = [];
     class BadPlugin {
       static readonly dependencies = [] as const;
       init() {}
+      onSessionBound() {
+        throw new Error("重建失败");
+      }
     }
     class GoodPlugin {
       static readonly dependencies = [] as const;
       init() {}
+      onSessionBound() {
+        calls.push("good");
+      }
     }
     connection.registerPlugin("Bad", BadPlugin as never);
     connection.registerPlugin("Good", GoodPlugin as never);
-    Object.assign(connection, {
-      Bad: {
-        onSessionBound() {
-          throw new Error("重建失败");
-        },
-      },
-      Good: { onSessionBound: () => calls.push("good") },
-    });
+    await (connection as unknown as {
+      instantiatePlugins(): Promise<void>;
+    }).instantiatePlugins();
     connection.on("session:start", () => calls.push("session:start"));
 
     expect(() => transport.sink.onBound(true)).not.toThrow();
@@ -658,16 +661,18 @@ describe("Connection（单元测试，假传输层）", () => {
     expect(connection.isSessionActive).toBe(true);
   });
 
-  it("断开后传输层的迟到 onBound 不恢复会话，也不调用插件钩子", () => {
+  it("断开后传输层的迟到 onBound 不恢复会话，也不调用插件钩子", async () => {
     const { connection, transport } = setup({}, false);
     const hook = vi.fn();
-    connection.registerPlugin("Probe", class {
+    class ProbePlugin {
       static readonly dependencies = [] as const;
       init() {}
-    } as never);
-    (connection as unknown as Record<string, unknown>).Probe = {
-      onSessionBound: hook,
-    };
+      onSessionBound = hook;
+    }
+    connection.registerPlugin("Probe", ProbePlugin as never);
+    await (connection as unknown as {
+      instantiatePlugins(): Promise<void>;
+    }).instantiatePlugins();
     const events: string[] = [];
     connection.on("session:start", () => events.push("session:start"));
 
@@ -777,6 +782,38 @@ describe("Connection（单元测试，假传输层）", () => {
     expect(names).toEqual(["XEP0030", "XEP0045", "XEP0199", "XEP0410"]);
   });
 
+  it("自动补注册的未显式注册内置依赖各 warn 一次，显式注册的不 warn", async () => {
+    const warn = vi
+      .spyOn(logger.getLogger("connection"), "warn")
+      .mockImplementation(() => {});
+    const countWarnFor = (pluginName: string) =>
+      warn.mock.calls.filter(
+        ([msg]) =>
+          typeof msg === "string" && msg.includes(`${pluginName} 插件`),
+      ).length;
+
+    // XEP0410 未显式注册的 0045/0199 会被补注册，0030 被 0045/0199 共同依赖也只提示一次
+    const autoConn = new Connection("test@example.com/resource", "test123");
+    autoConn.registerPlugin("XEP0410");
+    await assemble(autoConn);
+
+    expect(countWarnFor("XEP0030")).toBe(1);
+    expect(countWarnFor("XEP0045")).toBe(1);
+    expect(countWarnFor("XEP0199")).toBe(1);
+    expect(countWarnFor("XEP0410")).toBe(0);
+
+    // 显式 registerPlugin 过的依赖不再提示
+    warn.mockClear();
+    const explicitConn = new Connection("test@example.com/resource", "test123");
+    explicitConn.registerPlugin("XEP0410");
+    explicitConn.registerPlugin("XEP0045");
+    await assemble(explicitConn);
+
+    expect(countWarnFor("XEP0045")).toBe(0);
+    expect(countWarnFor("XEP0199")).toBe(1);
+    expect(countWarnFor("XEP0030")).toBe(1);
+  });
+
   it("session:end 派发前先降级会话状态：监听器内不可再发送业务 stanza", () => {
     const { connection, transport } = setup();
     let activeDuringEnd: boolean | undefined;
@@ -835,7 +872,7 @@ describe("Connection（单元测试，假传输层）", () => {
     const events: string[] = [];
     connection.on("session:start", () => events.push("session:start"));
     connection.on("connection:lost", () => events.push("connection:lost"));
-    connection.on("reconnecting", () => events.push("reconnecting"));
+    connection.on("beforereconnect", () => events.push("beforereconnect"));
     connection.on("reconnected", () => events.push("reconnected"));
 
     transport.sink.onBound(true);
@@ -845,13 +882,13 @@ describe("Connection（单元测试，假传输层）", () => {
 
     await vi.advanceTimersByTimeAsync(10);
     expect(transport.reconnect).toHaveBeenCalledTimes(1);
-    expect(events).toEqual(["session:start", "connection:lost", "reconnecting"]);
+    expect(events).toEqual(["session:start", "connection:lost", "beforereconnect"]);
 
     transport.sink.onBound(true);
     expect(events).toEqual([
       "session:start",
       "connection:lost",
-      "reconnecting",
+      "beforereconnect",
       "reconnected",
     ]);
   });
@@ -888,7 +925,7 @@ describe("Connection（单元测试，假传输层）", () => {
     const events: string[] = [];
     connection.on("session:start", () => events.push("session:start"));
     connection.on("connection:lost", () => events.push("connection:lost"));
-    connection.on("reconnecting", () => events.push("reconnecting"));
+    connection.on("beforereconnect", () => events.push("beforereconnect"));
     connection.on("error", (error) => events.push(`error:${error.name}`));
 
     // 传输层协商看门狗：retryable 的协议错误，随后关闭连接
@@ -908,12 +945,12 @@ describe("Connection（单元测试，假传输层）", () => {
 
     await vi.advanceTimersByTimeAsync(10);
     expect(transport.reconnect).toHaveBeenCalledTimes(1);
-    expect(events).toEqual(["error:ProtocolError", "reconnecting"]);
+    expect(events).toEqual(["error:ProtocolError", "beforereconnect"]);
 
     transport.sink.onBound(true);
     expect(events).toEqual([
       "error:ProtocolError",
-      "reconnecting",
+      "beforereconnect",
       "session:start",
     ]);
   });
@@ -1027,6 +1064,7 @@ describe("Connection（单元测试，假传输层）", () => {
       const transport = new FakeTransport(sink);
       // 首次模拟 openTransport 同步失败：connect() reject，传输层状态复位
       if (attempt === 1) {
+        transport.status = Status.DISCONNECTED;
         transport.connect.mockRejectedValueOnce(new Error("建连失败"));
       }
       return transport;
@@ -1060,6 +1098,104 @@ describe("Connection（单元测试，假传输层）", () => {
     expect(initialized).toBe(1);
     // 用户监听器与插件监听器各一条，没有叠加
     expect(connection.listenerCount("message")).toBe(2);
+  });
+
+  it("connect：首次失败且 transport 已复位时手动重试复用同一实例并保留传输管线中间件", async () => {
+    const connection = new Connection("user@example.com/resource", "pass", {
+      ...TCP_TEST_ENDPOINT,
+      protocol: "mock",
+    });
+    let created = 0;
+    connection.registerTransport("mock", ({ sink }) => {
+      created++;
+      const transport = new FakeTransport(sink);
+      transport.status = Status.DISCONNECTED;
+      transport.connect
+        .mockRejectedValueOnce(new Error("首次建连失败"))
+        .mockResolvedValueOnce(undefined);
+      return transport;
+    });
+
+    const middleware = vi.fn();
+    connection.registerPlugin(
+      "TransportMiddlewarePlugin",
+      class {
+        static readonly dependencies = [] as string[];
+        init() {
+          connection.transport!.pipeline.use("stream:features:mechanisms", (_ctx, next) => {
+            middleware();
+            return next();
+          });
+        }
+      } as never,
+    );
+
+    await expect(connection.connect()).rejects.toThrow("首次建连失败");
+    const retained = connection.transport!;
+    expect(retained.status).toBe(Status.DISCONNECTED);
+
+    await connection.connect();
+
+    expect(created).toBe(1);
+    expect(connection.transport).toBe(retained);
+    await retained.pipeline.run("stream:features:mechanisms", {
+      stanza: Parser.parse("<features/>"),
+    });
+    expect(middleware).toHaveBeenCalledTimes(1);
+  });
+
+  it("connect：transport 失败且状态未复位时统一收尾，手动重试在新实例上重新执行插件 init", async () => {
+    const connection = new Connection("user@example.com/resource", "pass", {
+      ...TCP_TEST_ENDPOINT,
+      protocol: "mock",
+    });
+    let created = 0;
+    connection.registerTransport("mock", ({ sink }) => {
+      created++;
+      const attempt = created;
+      const transport = new FakeTransport(sink);
+      transport.status = Status.DISCONNECTED;
+      if (attempt === 1) {
+        transport.connect.mockImplementationOnce(() => {
+          // 自定义传输失败时未自行把状态复位为 DISCONNECTED
+          transport.status = Status.ERROR;
+          return Promise.reject(new Error("自定义建连失败"));
+        });
+      }
+      return transport;
+    });
+
+    const middleware = vi.fn();
+    connection.registerPlugin(
+      "TransportMiddlewarePlugin",
+      class {
+        static readonly dependencies = [] as string[];
+        init() {
+          connection.transport!.pipeline.use("stream:features:mechanisms", (_ctx, next) => {
+            middleware();
+            return next();
+          });
+        }
+      } as never,
+    );
+
+    const onError = vi.fn();
+    connection.on("error", onError);
+    await expect(connection.connect()).rejects.toThrow("自定义建连失败");
+
+    // error 在清理监听器前已派发；异常状态的 transport 已被完整收尾清空
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(connection.transport).toBeNull();
+
+    await connection.connect();
+
+    expect(created).toBe(2);
+    const nextTransport = connection.transport!;
+    await nextTransport.pipeline.run("stream:features:mechanisms", {
+      stanza: Parser.parse("<features/>"),
+    });
+    // 新实例重新执行了 init()，且中间件未重复叠加
+    expect(middleware).toHaveBeenCalledTimes(1);
   });
 
   it("registerPlugin：插件初始化后拒绝注册，disconnect() 后可重新注册", async () => {
@@ -1134,7 +1270,7 @@ describe("Connection（单元测试，假传输层）", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it("connect：插件实例化失败经 reportError 上报并拒绝本次连接", async () => {
+  it("connect：插件实例化失败经 error 事件上报并拒绝本次连接", async () => {
     const connection = new Connection("user@example.com/resource", "pass", {
       ...TCP_TEST_ENDPOINT,
       protocol: "mock",

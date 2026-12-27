@@ -1,10 +1,6 @@
 import { Status } from "./typing";
 import type { TransportEndpoint, TransportSink } from "./typing";
-import {
-  StreamConnection,
-  isStreamFeatures,
-  type SendContext,
-} from "./stream-connection";
+import { StreamConnection } from "./stream-connection";
 import { Parser, escapeXML, type XMPPElement } from "@/ltx";
 import { JID } from "@/JID";
 import { ProtocolError } from "@/errors";
@@ -47,15 +43,10 @@ export class WSConnection extends StreamConnection {
     super(jid, password, sink);
     this.tls = tls;
     this.endpoint = endpoint ?? {};
-    // WebSocket 没有 STARTTLS：首个流特性直接进入 SASL 决策
-    this.pipeline.use(
-      "stream:features:starttls",
-      this.onFeaturesStartTls.bind(this),
-    );
   }
 
-  /** 建立 WebSocket 连接（RFC 7395 §3）：按端点配置拼接地址，重连时复用 */
-  protected async openTransport(_reconnect: boolean): Promise<void> {
+  /** 建立 WebSocket 连接（RFC 7395 §3）：按端点配置拼接地址；重连沿用当前 host/port */
+  protected async openTransport(reconnect: boolean): Promise<void> {
     const isOpening = () =>
       this.status === Status.CONNECTING || this.status === Status.RECONNECTING;
     // 端点不完整时按 XEP-0156 从 host-meta 发现；重连沿用已解析的端点
@@ -67,14 +58,25 @@ export class WSConnection extends StreamConnection {
     const endpoint = this.endpoint;
 
     const scheme = this.tls ? "wss" : "ws";
-    // 缺省端口由最终 scheme 决定（host-meta 只报告显式端口）；写回端点供重连复用
-    const port = endpoint.port ?? (this.tls ? 443 : 80);
+    // 缺省端口按方案取 wss 443 / ws 80；写回端点供重连复用，避免重复发现
+    const defaultPort = this.tls ? 443 : 80;
+    const port = endpoint.port ?? defaultPort;
     this.endpoint = { ...endpoint, port };
     const path = endpoint.path ? `/${endpoint.path.replace(/^\/+/, "")}` : "";
-    const targetUrl = `${scheme}://${endpoint.host}:${port}${path}`;
-    // 端点不完整时已由 resolveEndpoint 补齐，且 URL 解析保证 host 非空
-    this.host = endpoint.host!;
-    this.port = String(port);
+    // connect() 从配置/发现端点取地址；reconnect() 沿用当前 host/port
+    if (!reconnect || !this.host) {
+      this.host = endpoint.host!;
+      this.port = String(port);
+    }
+    // host 内部不带方括号（XEP-0156 / XEP-0198 已去掉），拼 authority 时给 IPv6 补回
+    const host =
+      this.host.includes(":") && !this.host.startsWith("[")
+        ? `[${this.host}]`
+        : this.host;
+    // 默认端口由 URL scheme 隐含，只有非默认端口才写入 URL
+    const authority =
+      Number(this.port) === defaultPort ? host : `${host}:${this.port}`;
+    const targetUrl = `${scheme}://${authority}${path}`;
 
     const WSCtor = await this.resolveWebSocket();
     if (!isOpening()) return;
@@ -200,18 +202,6 @@ export class WSConnection extends StreamConnection {
       return;
     }
     void this.handleStanza(stanza);
-  }
-
-  /** WebSocket 没有 STARTTLS：首个流特性直接进入 SASL 决策 */
-  private async onFeaturesStartTls(
-    ctx: SendContext,
-    next: () => Promise<void>,
-  ): Promise<void> {
-    if (!isStreamFeatures(ctx.stanza)) {
-      // 首次流特性之后只可能是 features；其他节交给 handleFailure 统一收尾
-      throw new Error(`SASL 阶段收到非流特性节: ${ctx.stanza.tagName}`);
-    }
-    return this.onFeaturesMechanisms(ctx, next);
   }
 
   /** RFC 7395 stream open */

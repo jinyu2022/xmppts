@@ -40,7 +40,10 @@ export default class XEP0198 extends StreamManagement implements Plugin {
     private status: typeof StreamStatus[keyof typeof StreamStatus] = StreamStatus.DISABLE;
     /** 会话恢复ID */
     private previd: string = "";
-    /** 服务器在 <enabled/> 中给出的下次重连端点（XEP-0198 §3），仅生效一次 */
+    /**
+     * 服务器在 <enabled/> 中给出的 location 重连端点（XEP-0198 §3）。
+     * TODO: 当前仅解析保存、尚未应用到重连；后续实现重连优先尝试该地址并在连不上时回退 RFC 6120 标准地址
+     */
     private reconnectEndpoint?: { host: string; port?: string };
     /** 服务器是否允许会话恢复（<enabled resume='true'/>） */
     private resumable = false;
@@ -86,21 +89,13 @@ export default class XEP0198 extends StreamManagement implements Plugin {
             if (this.status === StreamStatus.ENABLE) this.sendAnswerAck();
         });
         // 断线 → 可恢复时只记录时刻供恢复判定；不可恢复时旧流的计数与状态一并作废，新流需重新 <enable/>
-        // 服务器建议的端点只用于下一次连接（XEP-0198 §3），写入后立即清空
         this.connection.on("connection:lost", () => {
-            const endpoint = this.reconnectEndpoint;
-            this.reconnectEndpoint = undefined;
             if (this.resumable && this.previd) {
                 this.disconnectedAt = Date.now();
             } else {
                 log.debug("本次会话无法恢复，旧流状态已复位，新流将重新启用流管理");
                 this.reset();
             }
-            const target = this.connection.transport;
-            if (!endpoint || !target) return;
-            target.host = endpoint.host;
-            if (endpoint.port) target.port = endpoint.port;
-            log.debug(`下次连接使用服务器位置: ${endpoint.host}:${target.port}`);
         });
         this.registerTracking();
     }
@@ -269,7 +264,15 @@ export default class XEP0198 extends StreamManagement implements Plugin {
                 this.inbound = 0;
                 this.status = StreamStatus.ENABLE;
                 log.info(`启用流管理成功`);
-                // 不支持恢复时 id/max/location 都无意义，直接结束
+                // location 是 <enabled/> 的重连提示（XEP-0198 §3），当前仅解析保存、尚未应用到重连（见字段 TODO）
+                const location = xml.getAttribute("location");
+                if (location) {
+                    this.reconnectEndpoint = XEP0198.parseLocation(location);
+                    if (this.reconnectEndpoint) {
+                        log.debug(`服务器建议的重连位置: ${location}`);
+                    }
+                }
+                // 不支持恢复时 id/max 无意义，断线后将走全量绑定
                 if (!this.resumable) {
                     log.info("服务器不支持会话恢复，断线后将走全量绑定");
                     resolve();
@@ -281,14 +284,6 @@ export default class XEP0198 extends StreamManagement implements Plugin {
                     // 服务端发来的是秒
                     this.max = max * 1000;
                     log.debug(`设置最大恢复时间: ${this.max}ms`);
-                }
-
-                const location = xml.getAttribute("location");
-                if (location) {
-                    this.reconnectEndpoint = XEP0198.parseLocation(location);
-                    if (this.reconnectEndpoint) {
-                        log.debug(`服务器建议的重连位置: ${location}`);
-                    }
                 }
                 resolve();
             };

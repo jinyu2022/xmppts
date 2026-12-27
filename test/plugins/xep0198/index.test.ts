@@ -303,8 +303,8 @@ describe("XEP0198 流管理", () => {
     connection = active;
     await connectWithSm(active);
 
-    const reconnecting = vi.fn();
-    active.on("reconnecting", reconnecting);
+    const beforereconnect = vi.fn();
+    active.on("beforereconnect", beforereconnect);
 
     // 先启用假定时器：若实现回归成「断开后仍由 close 回调调度重连」，
     // 该定时器会落在可控范围内，下面的推进才能检出它
@@ -313,7 +313,7 @@ describe("XEP0198 流管理", () => {
     // 推进到远超重连间隔（10ms）的时长，期间不应产生新 socket
     await vi.advanceTimersByTimeAsync(10_000);
 
-    expect(reconnecting).not.toHaveBeenCalled();
+    expect(beforereconnect).not.toHaveBeenCalled();
     expect(stats.connections).toBe(1);
     // 断开同时释放传输引用，断开后的 close 回调不再有目标
     expect(active.transport).toBeNull();

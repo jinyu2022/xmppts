@@ -134,7 +134,122 @@ describe("WSConnection", () => {
     );
     await connection.connect();
 
-    expect(FakeWebSocket.last().url).toBe("wss://web.example.com:443/ws");
+    expect(FakeWebSocket.last().url).toBe("wss://web.example.com/ws");
+  });
+
+  it("非默认端口写入连接 URL", async () => {
+    stubFetch(`<XRD xmlns='http://docs.oasis-open.org/ns/xri/xrd-1.0'>
+        <Link rel="urn:xmpp:alt-connections:websocket"
+              href="wss://web.example.com:5280/ws" />
+      </XRD>`);
+    const connection = new WSConnection(
+      new JID("juliet@capulet.lit/balcony"),
+      "secret",
+      createSinkEvents().sink,
+    );
+    await connection.connect();
+
+    expect(FakeWebSocket.last().url).toBe("wss://web.example.com:5280/ws");
+  });
+
+  it("无 STARTTLS 时依次经过 starttls 与 mechanisms 管线各一次后再发出 <auth>", async () => {
+    const { connection, ws } = await connectOpen();
+    const calls: string[] = [];
+    connection.pipeline
+      .use("stream:features:starttls", async (_ctx, next) => {
+        calls.push("starttls:before");
+        await next();
+        calls.push("starttls:after");
+      })
+      .use("stream:features:mechanisms", async (_ctx, next) => {
+        calls.push("mechanisms:before");
+        await next();
+        // 内层插件在 next() 返回时核心尚未 send（核心在最外层 await next() 后才写出）
+        calls.push(
+          ws.sent.some((x) => x.includes("<auth"))
+            ? "auth:already-sent"
+            : "auth:not-yet-sent",
+        );
+      });
+
+    ws.message(AUTH_FEATURES);
+    await vi.waitFor(() =>
+      expect(ws.sent.some((x) => x.includes("<auth"))).toBe(true),
+    );
+
+    expect(calls).toEqual([
+      "starttls:before",
+      "starttls:after",
+      "mechanisms:before",
+      "auth:not-yet-sent",
+    ]);
+    expect(ws.sent.filter((x) => x.includes("<auth"))).toHaveLength(1);
+    expect(connection.status).toBe(Status.AUTHENTICATING);
+  });
+
+  it("reconnect 沿用当前 host/port，保留原 path 与 scheme", async () => {
+    const connection = new WSConnection(
+      new JID("juliet@capulet.lit/balcony"),
+      "secret",
+      createSinkEvents().sink,
+      true,
+      { host: "web.example.com", port: 443, path: "/ws" },
+    );
+    await connection.connect();
+    const first = FakeWebSocket.last();
+    expect(first.url).toBe("wss://web.example.com/ws");
+    first.open();
+
+    // host/port 与初始配置端点不同时，重连沿用当前值
+    connection.host = "alt.example.com";
+    connection.port = "8443";
+    first.close();
+    expect(connection.status).toBe(Status.DISCONNECTED);
+
+    await connection.reconnect();
+    const second = FakeWebSocket.last();
+    expect(second).not.toBe(first);
+    expect(second.url).toBe("wss://alt.example.com:8443/ws");
+    second.close();
+
+    // 非重连的 connect() 重新从配置端点取地址，不沿用当前改写的 host/port
+    connection.host = "ignored.example.com";
+    await connection.connect();
+    expect(FakeWebSocket.last().url).toBe("wss://web.example.com/ws");
+    connection.disconnect();
+  });
+
+  it("重连目标省略端口时沿用当前 port，默认端口省略且 IPv6 host 补方括号", async () => {
+    const connection = new WSConnection(
+      new JID("juliet@capulet.lit/balcony"),
+      "secret",
+      createSinkEvents().sink,
+      true,
+      { host: "web.example.com", port: 8443, path: "/ws" },
+    );
+    await connection.connect();
+    expect(FakeWebSocket.last().url).toBe("wss://web.example.com:8443/ws");
+
+    // 只改 host 未改 port：沿用当前 8443
+    connection.host = "alt.example.com";
+    FakeWebSocket.last().close();
+    await connection.reconnect();
+    expect(FakeWebSocket.last().url).toBe("wss://alt.example.com:8443/ws");
+
+    // 目标端口等于 wss 默认端口 443：URL 中省略
+    connection.port = "443";
+    FakeWebSocket.last().close();
+    await connection.reconnect();
+    expect(FakeWebSocket.last().url).toBe("wss://alt.example.com/ws");
+
+    // IPv6 host（不带方括号）拼 URL 时补回方括号，实例 host 字段保持不带括号
+    connection.host = "2001:db8::1";
+    connection.port = "5223";
+    FakeWebSocket.last().close();
+    await connection.reconnect();
+    expect(FakeWebSocket.last().url).toBe("wss://[2001:db8::1]:5223/ws");
+    expect(connection.host).toBe("2001:db8::1");
+    connection.disconnect();
   });
 
   it("未公布 websocket 端点时 connect 抛错", async () => {
@@ -162,7 +277,7 @@ describe("WSConnection", () => {
   it("connect 以 xmpp 子协议建连，open 后发送 framing <open/> 并进入协商起点", async () => {
     const { connection, ws } = await connectOpen();
 
-    expect(ws.url).toBe("wss://web.example.com:443/ws");
+    expect(ws.url).toBe("wss://web.example.com/ws");
     expect(ws.protocol).toBe("xmpp");
     expect(connection.status).toBe(Status.STREAM_START);
     expect(ws.sent[0]).toMatch(/^<open to="capulet\.lit"/);

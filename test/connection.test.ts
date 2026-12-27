@@ -106,7 +106,7 @@ describe("Connection 会话生命周期", () => {
 
     const events: string[] = [];
     active.on("connection:lost", () => events.push("connection:lost"));
-    active.on("reconnecting", () => events.push("reconnecting"));
+    active.on("beforereconnect", () => events.push("beforereconnect"));
     active.on("reconnected", () => events.push("reconnected"));
     const reconnected = waitForEvent(active, "reconnected");
 
@@ -119,7 +119,7 @@ describe("Connection 会话生命周期", () => {
     await negotiate(await awaitServer(), "juliet@capulet.lit/reconnected");
     await reconnected;
 
-    expect(events).toEqual(["connection:lost", "reconnecting", "reconnected"]);
+    expect(events).toEqual(["connection:lost", "beforereconnect", "reconnected"]);
     // 会话此前已建立：重连成功不再发 session:start
     expect(sessionStarts).toBe(1);
     expect(active.jid.toString()).toBe("juliet@capulet.lit/reconnected");

@@ -69,8 +69,8 @@ export interface SocketEventMap {
   error: Error;
   /** 进入自动重连：已建立会话的物理连接断开且仍会重试；同一次断线只发一次 */
   "connection:lost": void;
-  /** 正在自动重连，每次尝试前发出 */
-  reconnecting: void;
+  /** 每次自动重连尝试前同步发出（transport.reconnect() 调用前，每次重试都会触发） */
+  beforereconnect: void;
   /** 自动重连成功（会话此前已建立，不再发 session:start） */
   reconnected: void;
 }
@@ -85,8 +85,8 @@ type EventNameFor<T extends keyof StanzaTypeMap> = {
   [E in keyof SocketEventMap]-?: NonNullable<
     SocketEventMap[E]
   > extends StanzaTypeMap[T]
-    ? E
-    : never;
+  ? E
+  : never;
 }[keyof SocketEventMap];
 
 /**
@@ -117,7 +117,7 @@ interface EventPluginEntry {
 
 // 插件实例以属性形式合并到连接实例上
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type, @typescript-eslint/no-unsafe-declaration-merging
-export interface Connection extends PluginRegistry {}
+export interface Connection extends PluginRegistry { }
 // 声明合并
 // eslint-disable-next-line @typescript-eslint/no-unsafe-declaration-merging
 export class Connection extends Emitter<SocketEventMap> {
@@ -174,11 +174,11 @@ export class Connection extends Emitter<SocketEventMap> {
     return this.sessionActive === true;
   }
 
-  /** 插件是否已实例化并执行过 init()；由 initPlugins() 置位，_cleanup() 清空注册后复位，下次 connect() 重建 */
+  /** 插件是否已实例化并执行过 init()；由 initPlugins() 置位，finishSession() 清理后复位，下次 connect() 重建 */
   private pluginsReady = false;
 
-  /** 插件列表，键是插件名 */
-  private readonly pendingPlugins = new Map<
+  /** 插件注册项，键是插件名；断开后保留，再次 connect() 按此重新装配 */
+  private readonly pluginRegistrations = new Map<
     string,
     {
       func?: PluginFactory;
@@ -186,6 +186,9 @@ export class Connection extends Emitter<SocketEventMap> {
       options?: unknown;
     }
   >();
+
+  /** 本次装配的插件实例，键是插件名，按依赖拓扑序插入；init()/onSessionBound() 按此顺序调用 */
+  private readonly pluginInstances = new Map<string, Plugin>();
 
   /** stanza处理插件，键是NS，值是函数 */
   private readonly stanzaPlugins = new Map<
@@ -203,8 +206,8 @@ export class Connection extends Emitter<SocketEventMap> {
 
   /** 发送/接收管线：stanza 在共享数据上就地传递，处理器不调 next 即短路；插件直接 use 注册 */
   readonly pipeline = new SyncPipeline<{
-    send: { stanza: XMPPElement };
-    receive: { stanza: XMPPElement };
+    send: { stanza: XMPPElement; };
+    receive: { stanza: XMPPElement; };
   }>();
 
   /** 等待响应的请求，键为 stanza id */
@@ -256,7 +259,7 @@ export class Connection extends Emitter<SocketEventMap> {
    * 必须是终端而不是普通中间件：拦截器与流恢复依赖 `next()` 返回后即可确认
    * stanza 已写出；终端不被 `pipeline.clear()` 清除，无需随插件重建。
    */
-  private readonly write = (ctx: { stanza: XMPPElement }) => {
+  private readonly write = (ctx: { stanza: XMPPElement; }) => {
     if (!this.transport) {
       throw new Error("连接已断开");
     }
@@ -295,7 +298,7 @@ export class Connection extends Emitter<SocketEventMap> {
     }
     // 第二参数可能是自定义构造函数，也可能是内置插件的配置
     if (typeof funcOrOptions === "function") {
-      this.pendingPlugins.set(name, {
+      this.pluginRegistrations.set(name, {
         func: funcOrOptions as PluginFactory,
         options,
       });
@@ -303,14 +306,14 @@ export class Connection extends Emitter<SocketEventMap> {
     }
     const loader = pluginLoaders[name as keyof typeof pluginLoaders];
     if (!loader) throw new Error(`未找到插件 ${name}`);
-    this.pendingPlugins.set(name, { loader, options: funcOrOptions });
+    this.pluginRegistrations.set(name, { loader, options: funcOrOptions });
   }
 
   /**
    * 递归注册插件自身及其全部依赖，依赖只会是内置插件
    * @param name 要注册的插件名
    * @param visited 已处理的插件名，避免重复遍历与依赖环
-   * @param parent 依赖方插件名，仅用于错误提示
+   * @param parent 依赖方插件名，用于错误提示与自动补注册提示
    * @throws 插件或其依赖不在内置插件表中
    */
   private async checkAndRegisterDep(
@@ -320,7 +323,7 @@ export class Connection extends Emitter<SocketEventMap> {
   ): Promise<void> {
     if (visited.has(name)) return;
     visited.add(name);
-    const reg = this.pendingPlugins.get(name);
+    const reg = this.pluginRegistrations.get(name);
     const loader =
       reg?.loader ?? pluginLoaders[name as keyof typeof pluginLoaders];
     // 已注册的自定义插件没有 loader，但它缓存的构造函数同样可用
@@ -331,16 +334,15 @@ export class Connection extends Emitter<SocketEventMap> {
           parent ? `${parent} 依赖的插件 ${name} 不存在` : `未找到插件 ${name}`,
         );
       }
+      // 未显式注册的依赖首次补入注册表时提示一次（入口 visited 已挡住共享依赖的重复分支；root 必在注册表中故 parent 必有值）
+      if (!reg && parent) {
+        log.warn(`${parent} 需要 ${name} 插件，现在自动注册`);
+      }
       func = await loader();
-      // 更新 pendingPlugins
-      this.pendingPlugins.set(name, { ...reg, loader, func });
+      // 缓存构造函数到注册项，下次重连无需重新加载
+      this.pluginRegistrations.set(name, { ...reg, loader, func });
     }
     const deps = func.dependencies ?? [];
-    for (const dep of deps) {
-      if (!this.pendingPlugins.has(dep)) {
-        log.warn(`${name} 需要 ${dep} 插件，现在自动注册`);
-      }
-    }
     // 同层依赖并行递归；下一层须等本层构造函数 resolve 后才能展开
     await Promise.all(
       deps.map((dep) => this.checkAndRegisterDep(dep, visited, name)),
@@ -358,11 +360,9 @@ export class Connection extends Emitter<SocketEventMap> {
    * @param hook 钩子名，对应 {@link Plugin} 上的方法
    */
   private runPluginHook(hook: "init" | "onSessionBound") {
-    for (const name of this.pendingPlugins.keys()) {
-      // pendingPlugins 的键即插件属性名，实例已在 instantiatePlugins 中挂到 this 上
-      const plugin: Plugin | undefined = this[name as keyof PluginRegistry];
+    for (const [name, plugin] of this.pluginInstances) {
       try {
-        plugin?.[hook]?.();
+        plugin[hook]?.();
       } catch (error) {
         log.error(`插件 ${name} 的 ${hook} 执行失败:`, error);
       }
@@ -427,7 +427,7 @@ export class Connection extends Emitter<SocketEventMap> {
     this.reconnectAttempts = 0;
     // 新连接从「未绑定」开始：首次绑定发 session:start 而非 reconnected
     this.sessionActive = undefined;
-    // 插件注册随首次连接建立；连接失败重试不重复初始化，_cleanup() 复位后才重建
+    // 插件注册随首次连接建立；连接失败重试不重复初始化，finishSession() 复位后才重建
     try {
       if (!this.pluginsReady) {
         // 清掉上一次插件注册的中间件，避免重复调用时叠加（终端由管线自身保留）
@@ -436,39 +436,38 @@ export class Connection extends Emitter<SocketEventMap> {
         await this.instantiatePlugins();
       }
       // 传输表在插件实例化之后查找：插件构造函数可注册或覆盖传输实现
-      const create = this.transports[this.protocol];
-      if (!create) {
-        throw new Error(
-          `未知的协议: ${this.protocol}（可用：${Object.keys(this.transports).join("、")}）`,
-        );
+      // 上次失败保留了 transport 且插件已 init 时复用同一实例：传输管线中间件挂在该实例上，重跑 init() 或换实例都会丢/重
+      let transport = this.transport;
+      if (!transport || !this.pluginsReady) {
+        const create = this.transports[this.protocol];
+        if (!create) {
+          throw new Error(
+            `未知的协议: ${this.protocol}（可用：${Object.keys(this.transports).join("、")}）`,
+          );
+        }
+        transport = await create({
+          jid: this.jid,
+          password: this.password,
+          tls: this.tls,
+          host: this.host,
+          port: this.port,
+          path: this.path,
+          sink: this._createSink(),
+        });
+        this.transport = transport;
       }
-      const transport = await create({
-        jid: this.jid,
-        password: this.password,
-        tls: this.tls,
-        host: this.host,
-        port: this.port,
-        path: this.path,
-        sink: this._createSink(),
-      });
-      this.transport = transport;
       if (!this.pluginsReady) this.initPlugins();
       await transport.connect();
     } catch (error) {
-      // 失败时丢弃本次传输实例；插件注册留给下一次尝试复用
-      this.transport = null;
-      throw this.reportError(error);
+      const failure = error instanceof Error ? error : new Error(String(error));
+      // 先派发 error 再清理：finishSession 会移除全部监听器，后置派发外部收不到
+      this.emit("error", failure);
+      // transport 已复位为 DISCONNECTED 时留给下次手动 connect() 复用；其他异常状态交由 finishSession 统一收尾，避免残留 pluginsReady 导致下次新建实例却跳过 init()
+      if (this.transport && this.transport.status !== Status.DISCONNECTED) {
+        this.finishSession();
+      }
+      throw failure;
     }
-  }
-
-  /**
-   * 把连接失败归一化为 Error 并以 error 事件公开。
-   * 调用方仍会收到 reject，可根据自身需要选择监听事件或等待 Promise。
-   */
-  private reportError(error: unknown): Error {
-    const failure = error instanceof Error ? error : new Error(String(error));
-    this.emit("error", failure);
-    return failure;
   }
 
   /**
@@ -477,12 +476,14 @@ export class Connection extends Emitter<SocketEventMap> {
    * 但不得访问传输层管线（在 {@link initPlugins} 中完成）。
    */
   private async instantiatePlugins() {
+    // 顶层共享 visited：公共依赖子树只展开一次，避免多个根节点重复递归
+    const visited = new Set<string>();
     await Promise.all(
-      Array.from(this.pendingPlugins.keys(), (name) =>
-        this.checkAndRegisterDep(name),
+      Array.from(this.pluginRegistrations.keys(), (name) =>
+        this.checkAndRegisterDep(name, visited),
       ),
     );
-    // 按依赖拓扑重排：依赖先于依赖者，让实例化、init() 与 onSessionBound() 都按依赖顺序执行；
+    // 按依赖拓扑排序：依赖先于依赖者，让实例化、init() 与 onSessionBound() 都按依赖顺序执行；
     // 无依赖关系的插件保持注册顺序
     const ordered: string[] = [];
     /** 在 DFS 栈上：命中说明依赖成环 */
@@ -497,28 +498,26 @@ export class Connection extends Emitter<SocketEventMap> {
         return;
       }
       visiting.add(name);
-      const deps = this.pendingPlugins.get(name)?.func?.dependencies ?? [];
+      const deps = this.pluginRegistrations.get(name)?.func?.dependencies ?? [];
       for (const dep of deps) visit(dep);
       visiting.delete(name);
       placed.add(name);
       ordered.push(name);
     };
-    for (const name of this.pendingPlugins.keys()) visit(name);
-    // 重建 Map 保持拓扑序：值仍是同一批条目，键集合不变
-    const entries = ordered.map(
-      (name) => [name, this.pendingPlugins.get(name)!] as const,
-    );
-    this.pendingPlugins.clear();
-    for (const [name, entry] of entries) this.pendingPlugins.set(name, entry);
-    // 先全部实例化，保证 init() 里能访问到依赖实例
-    for (const [name, { func, options }] of this.pendingPlugins) {
+    for (const name of this.pluginRegistrations.keys()) visit(name);
+    // 按拓扑序实例化并登记：实例表供钩子遍历，Object.assign 仅提供 this[name] 的属性访问
+    this.pluginInstances.clear();
+    for (const name of ordered) {
+      const { func, options } = this.pluginRegistrations.get(name)!;
       // options 的类型已在 registerPlugin 处按具体构造函数校验；
       // PluginFactory 的构造签名不关心第二参数，这里按运行期实际传参调用
       const create = func as unknown as new (
         connection: Connection,
         options?: unknown,
       ) => Plugin;
-      Object.assign(this, { [name]: new create(this, options) });
+      const plugin = new create(this, options);
+      this.pluginInstances.set(name, plugin);
+      Object.assign(this, { [name]: plugin });
     }
   }
 
@@ -634,12 +633,13 @@ export class Connection extends Emitter<SocketEventMap> {
   }
 
   /**
-   * 终结本次会话：先降级会话状态，再派发 session:end，最后清理。
+   * 终结本次会话：先降级会话状态并派发 session:end，再清理监听器、管线与插件运行时状态。
    *
    * 错误由 onError 直接上报，本方法不再携带错误；
    * 会话从未建立时没有配对的 session:start，不发 session:end。
    * 先置 `false` 再派发：监听器内 `isSessionActive` 必须读到「会话已结束」，
-   * `send()` 也会按会话不可用拒绝业务 stanza；`_cleanup()` 随后归为 `undefined`。
+   * `send()` 也会按会话不可用拒绝业务 stanza；清理完成后归为 `undefined`。
+   * 刻意保留 pluginRegistrations：再次 connect() 时按注册表重建插件实例，无需重新 registerPlugin。
    */
   private finishSession() {
     // 从未绑定成功就没有配对的 session:start，不发 session:end
@@ -647,14 +647,6 @@ export class Connection extends Emitter<SocketEventMap> {
       this.sessionActive = false;
       this.emit("session:end");
     }
-    this._cleanup();
-  }
-
-  /**
-   * 清除监听器与插件运行时状态。
-   * 刻意保留 pendingPlugins：真断开后复用本实例 connect() 时由 instantiatePlugins()/initPlugins() 重建插件，调用方无需重新 registerPlugin
-   */
-  private _cleanup() {
     // 清理待执行的重连定时器，避免残留
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
@@ -675,7 +667,8 @@ export class Connection extends Emitter<SocketEventMap> {
       plugins.length = 0;
     }
     this.stanzaPlugins.clear();
-    // 注册已清空，下次 connect() 重建插件
+    this.pluginInstances.clear();
+    // 装配状态已复位，下次 connect() 重建插件
     this.pluginsReady = false;
   }
 
@@ -705,7 +698,7 @@ export class Connection extends Emitter<SocketEventMap> {
       this.reconnectTimer = undefined;
       // 已被新连接替换或状态不允许（正在连接中）时放弃本次重连
       if (this.transport?.status !== Status.DISCONNECTED) return;
-      this.emit("reconnecting");
+      this.emit("beforereconnect");
       this.transport.reconnect().catch((error: unknown) => {
         log.error("重连失败:", error);
         this.scheduleReconnect();
@@ -745,7 +738,7 @@ export class Connection extends Emitter<SocketEventMap> {
     } catch (error) {
       // 单条报文的处理失败不能升级为协议失败：记录并上报 error，连接继续接收后续报文
       log.error("处理 stanza 失败:", error, () => stanza.toXMLString());
-      this.reportError(error);
+      this.emit("error", error instanceof Error ? error : new Error(String(error)));
     }
   }
 

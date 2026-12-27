@@ -41,7 +41,7 @@
     │                      │       sink: onError（认证失败 / 绑定超时 / WS 错误） │
 ```
 
-> 事件归属速查：**传输层通知**只有 `TransportSink` 的 4 个回调 `onBound` / `onStanza` / `onClose` / `onError`（单向、单消费者，由 `Connection._createSink()` 创建并随工厂上下文传入构造函数）；`stream:negotiated` 等属管线事件点，见 `TransportPipelineEvents`。**connection 事件**为 `session:start` / `session:beforeclose` / `session:end` / `error` / `connection:lost` / `reconnecting` / `reconnected` / `message` / `iq` / `presence` / `others`。对应关系：`onBound → session:start`（重连成功为 `reconnected`）、`onError → error`（载荷为 `ProtocolError`，用 `scope` 区分来源）、`onClose → session:end`（或调度重连）。
+> 事件归属速查：**传输层通知**只有 `TransportSink` 的 4 个回调 `onBound` / `onStanza` / `onClose` / `onError`（单向、单消费者，由 `Connection._createSink()` 创建并随工厂上下文传入构造函数）；`stream:negotiated` 等属管线事件点，见 `TransportPipelineEvents`。**connection 事件**为 `session:start` / `session:beforeclose` / `session:end` / `error` / `connection:lost` / `beforereconnect` / `reconnected` / `message` / `iq` / `presence` / `others`。对应关系：`onBound → session:start`（重连成功为 `reconnected`）、`onError → error`（载荷为 `ProtocolError`，用 `scope` 区分来源）、`onClose → session:end`（或调度重连）。
 
 ## 1. 网络连接 (TCP Binding)
 
@@ -108,7 +108,7 @@
     <proceed xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>
     ```
     *   **执行 TLS 握手** (Section 5.4.3): 客户端和服务器在底层 TCP 连接上执行 TLS 握手。
-*   **对应代码:** [onFeaturesStartTls()](tcp.ts#L225)、[onStartTls()](tcp.ts#L259)、[upgradeToTLS()](tcp.ts#L302)
+*   **对应代码:** [onFeaturesStartTls()](tcp.ts#L221)、[onStartTls()](tcp.ts#L250)、[upgradeToTLS()](tcp.ts#L305)
 
 ## 4. 流重启 (Post-TLS Stream Restart)
 

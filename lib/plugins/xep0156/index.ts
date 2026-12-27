@@ -81,17 +81,22 @@ class XEP0156 {
   /**
    * 解析 host-meta 公布的 WebSocket 端点
    *
-   * 只报告公布地址里的显式端口；缺省端口由传输按最终使用的 scheme 决定，
-   * 避免公布地址的 scheme 与 `connection.tls` 不一致时端口取错。
+   * 只接受 `wss` 端点（XEP-0156 §4 要求连接 URL 受 TLS 保护），其他 scheme 拒绝而不是改写。
+   * 只报告公布地址里的显式端口，缺省端口由传输按 wss 决定。
    * @param domain 账号域
    * @returns 主机、端口（公布地址未显式给出时为 undefined）与路径
-   * @throws 未公布 websocket 连接方式或请求失败
+   * @throws 未公布 websocket 连接方式、端点不是 wss:// 或请求失败
    */
   static async resolveEndpoint(domain: string): Promise<TransportEndpoint> {
     const result = await XEP0156.discoverAltXMPP(domain);
     const urlStr = result.websocket;
     if (!urlStr) throw new Error("未找到 websocket 连接方法");
     const url = new URL(urlStr);
+    // XEP-0156 §4：客户端只能使用受 TLS 保护的连接 URL；websocket 端点只接受 wss，
+    // 拒绝 ws 等其他 scheme，而不是按本地 tls 配置改写
+    if (url.protocol !== "wss:") {
+      throw new Error(`websocket 端点必须是 wss:// 地址: ${urlStr}`);
+    }
     log.debug(`获取到 websocket 连接方法: ${urlStr}`);
     return {
       // URL.hostname 会保留 IPv6 的方括号，连接前去掉

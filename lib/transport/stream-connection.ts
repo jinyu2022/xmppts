@@ -202,8 +202,8 @@ export abstract class StreamConnection implements TransportSocket {
   streamFeatures: Set<string> = new Set();
   /** 连接管线：全部连接/协商/断开阶段在此流转 */
   readonly pipeline = new Pipeline<TransportPipelineEvents>();
-  /** TCP 与 WebSocket 共用的 SASL 客户端；构造时为占位初始化，每次打开新流在 openStream() 重建 */
-  private sasl: SaslClient;
+  /** TCP 与 WebSocket 共用的 SASL 客户端；每次打开新流在 openStream() 重建 */
+  private sasl!: SaslClient;
   /** 资源绑定请求 id，用于匹配响应 */
   private bindId?: string;
   /** 流协商看门狗；非 undefined 表示仍在协商阶段 */
@@ -223,7 +223,6 @@ export abstract class StreamConnection implements TransportSocket {
     this.jid = jid;
     this.password = password;
     this.domain = jid.domain;
-    this.sasl = new SaslClient(jid.local);
 
     // 认证与绑定流程与传输无关：核心处理器先注册，先于插件的观察/介入处理器执行
     this.pipeline
@@ -367,10 +366,19 @@ export abstract class StreamConnection implements TransportSocket {
     }
     // 每个阶段构造各自的最小载荷：处理器共享同一引用，决策类事件写回 outgoing
     switch (this.status) {
-      // 首次流特性：STARTTLS 决策（具体处理器由支持该协商的传输注册）
-      case Status.STREAM_START:
-        await this.pipeline.run("stream:features:starttls", { stanza });
+      // 首次流特性：先 STARTTLS 决策，未启动 TLS 升级则接着进入 SASL 管线
+      case Status.STREAM_START: {
+        if (!isStreamFeatures(stanza)) {
+          throw new Error(`STARTTLS 阶段收到非流特性节: ${stanza.tagName}`);
+        }
+        const ctx: SendContext = { stanza };
+        await this.pipeline.run("stream:features:starttls", ctx);
+        // status 未变为 STARTTLS 说明核心或插件未发起 TLS 升级（WS / 明文 TCP）
+        if (this.status === Status.STREAM_START) {
+          await this.pipeline.run("stream:features:mechanisms", ctx);
+        }
         return;
+      }
       // STARTTLS 协商：<proceed/> 由处理器校验
       case Status.STARTTLS:
         await this.pipeline.run("starttls:proceed", { stanza });
@@ -378,6 +386,9 @@ export abstract class StreamConnection implements TransportSocket {
       // TLS 已建立（STARTTLS 升级 / 直连 TLS）后的流特性：直接 SASL 决策
       case Status.TLS_ESTABLISHED:
         await this.pipeline.run("stream:features:mechanisms", { stanza });
+        return;
+      // SASL 首条 <auth> 尚在 mechanisms 管线处理中：此阶段非错误报文不投递为业务 stanza
+      case Status.STREAM_ESTABLISHED:
         return;
       // 认证中：challenge / success / failure 均走同一认证事件，由 onSasl 统一处理
       case Status.AUTHENTICATING:
@@ -461,9 +472,10 @@ export abstract class StreamConnection implements TransportSocket {
    */
   private toProtocolError(error: Error): ProtocolError {
     if (error instanceof ProtocolError) return error;
-    // 认证失败或认证阶段的错误归为 sasl，绑定阶段归为 binding
+    // 认证失败或认证阶段（含 SASL 启动）的错误归为 sasl，绑定阶段归为 binding
     const scope =
-      this.status === Status.AUTHENTICATING
+      this.status === Status.AUTHENTICATING ||
+      this.status === Status.STREAM_ESTABLISHED
         ? "sasl"
         : this.status === Status.BINDING
           ? "binding"
@@ -498,9 +510,9 @@ export abstract class StreamConnection implements TransportSocket {
     this.status = Status.STREAM_ESTABLISHED;
     ctx.outgoing = this.startSasl(ctx.stanza);
     await next();
-    // 放行后续处理器，若有 ctx.outgoing 则发送
-    if (ctx.outgoing) this.send(ctx.outgoing);
+    // 先切到认证中再发出 <auth>：写失败归入 sasl 错误，同步回包也能直接进 sasl 管线
     this.status = Status.AUTHENTICATING;
+    if (ctx.outgoing) this.send(ctx.outgoing);
   }
 
   /** 核心处理器：sasl —— 统一处理认证事件（challenge 应答 / success 完成 / failure 转协议错误） */

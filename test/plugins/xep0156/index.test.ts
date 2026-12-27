@@ -73,6 +73,17 @@ describe("XEP0156 静态工具", () => {
     });
   });
 
+  it("公布的 websocket 端点不是 wss:// 时拒绝", async () => {
+    stubFetch(`<XRD xmlns='http://docs.oasis-open.org/ns/xri/xrd-1.0'>
+        <Link rel="urn:xmpp:alt-connections:websocket"
+              href="ws://web.example.com:80/ws" />
+      </XRD>`);
+
+    await expect(XEP0156.resolveEndpoint("capulet.lit")).rejects.toThrow(
+      "websocket 端点必须是 wss:// 地址",
+    );
+  });
+
   it("未公布 websocket 连接方式时抛错", async () => {
     stubFetch(`<?xml version='1.0' encoding='utf-8'?>
       <XRD xmlns='http://docs.oasis-open.org/ns/xri/xrd-1.0'/>`);

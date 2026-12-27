@@ -48,6 +48,7 @@ class FakeConnection extends EventEmitter {
   /** from 缺失的 stanza 会回退到该 JID 的 bare（RFC 6120 §8.1.2.1） */
   readonly jid = new JID("juliet@capulet.lit/resource");
   readonly transport = new FakeTransport();
+  plugin!: XEP0198;
   readonly sent: string[] = [];
   /** 主动断开调用次数（发送流错误后应关闭流） */
   disconnected = 0;
@@ -87,7 +88,14 @@ function createPlugin(streamFeatures = new Set([XEP0198.NS])) {
   connection.transport.streamFeatures = streamFeatures;
   const plugin = new XEP0198(connection as unknown as Connection);
   plugin.init();
+  connection.plugin = plugin;
   return connection;
+}
+
+/** 读取插件私有保存的 location 端点，仅用于断言解析与保存结果 */
+function savedLocation(connection: FakeConnection) {
+  return (connection.plugin as unknown as { reconnectEndpoint?: { host: string; port?: string } })
+    .reconnectEndpoint;
 }
 
 /** 完成「绑定成功 → session:start → <enable/> → <enabled/>」的启用流程 */
@@ -201,18 +209,44 @@ describe("XEP0198（单元测试，假连接）", () => {
       `id="sid-1" resume="true" max="60" location="alt.example.com:5223"`,
     );
 
-    // location 只用于「下一次连接」：启用期间不改写端点，断线时才生效
+    expect(savedLocation(connection)).toEqual({
+      host: "alt.example.com",
+      port: "5223",
+    });
+    expect((connection.plugin as unknown as { max: number }).max).toBe(60 * 1000);
+
+    // location 当前仅保存（TODO 未应用到重连）：断线与 beforereconnect 都不改写传输端点
+    connection.emit("connection:lost");
+    connection.emit("beforereconnect");
     expect(connection.transport.host).toBe("localhost");
     expect(connection.transport.port).toBe("5222");
-
-    connection.emit("connection:lost");
-    expect(connection.transport.host).toBe("alt.example.com");
-    expect(connection.transport.port).toBe("5223");
 
     const ctx = await negotiate(connection);
     expect(ctx.outgoing).toContain("<resume");
     expect(ctx.outgoing).toContain("previd='sid-1'");
     expect(ctx.outgoing).toContain("h='0'");
+  });
+
+  it("location 省略端口、不带 resume 时也保存解析结果，非法格式忽略且不抛错", async () => {
+    const omittedPort = createPlugin();
+    await enableSm(omittedPort, `id="sid-1" resume="true" location="alt.example.com"`);
+    expect(savedLocation(omittedPort)).toEqual({
+      host: "alt.example.com",
+      port: undefined,
+    });
+
+    // XEP-0198 §3：location 是 <enabled/> 的属性，不以允许会话恢复为前提
+    const noResume = createPlugin();
+    await enableSm(noResume, `location="[2001:db8::1]:5224"`);
+    expect(savedLocation(noResume)).toEqual({
+      host: "2001:db8::1",
+      port: "5224",
+    });
+    expect((await negotiate(noResume)).outgoing).toBe(BIND_REQUEST);
+
+    const invalid = createPlugin();
+    await enableSm(invalid, `id="sid-1" resume="true" location="alt.example.com:99999"`);
+    expect(savedLocation(invalid)).toBeUndefined();
   });
 
   it("previd 中的 XML 特殊字符按属性转义后发送", async () => {

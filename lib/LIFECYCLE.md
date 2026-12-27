@@ -25,7 +25,7 @@
 ### 2.1 配置与注册阶段 (Pre-connection)
 在调用 `connect()` 之前，程序处于静态配置阶段：
 1.  **构造实例**: `new Connection(jid, password, options)`。解析 JID，记录端点配置（`host`/`port`/`path`/`protocol`/`tls`）。
-2.  **插件注册 (`registerPlugin`)**: 插件构造函数被添加到 `pendingPlugins` 待处理队列。此时插件尚未实例化。
+2.  **插件注册 (`registerPlugin`)**: 插件构造函数被登记到 `pluginRegistrations` 注册表。此时插件尚未实例化。
 
 ### 2.2 初始化与注入阶段 (Initialization)
 当调用 `async connect()` 时，但在网络握手之前：
@@ -70,10 +70,10 @@
 ### 2.5 终止阶段 (Termination)
 调用 `connection.disconnect()` 时：
 1.  **关闭前通知**: 同步派发 `session:beforeclose`。此时会话与发送管线仍可用，插件可写出最后的流层元素（XEP-0198 的 `<a/>` 在此发出，XEP-0198 §4）；自动重连、对端关闭等非主动路径不触发。
-2.  **终结会话**: `finishSession()` 先把 `isSessionActive` 降为 `false`、再派发 `session:end`（监听器内不能继续发送业务 stanza），最后 `_cleanup()` 清理并把 `transport` 置空——后续 `close` 据此判断本次连接已终结，不再调度重连。
+2.  **终结会话**: `finishSession()` 先把 `isSessionActive` 降为 `false`、再派发 `session:end`（监听器内不能继续发送业务 stanza），随后清理并把 `transport` 置空——后续 `close` 据此判断本次连接已终结，不再调度重连。
 3.  **断开连接**: `transport.disconnect()` 向服务器发送 `</stream:stream>`，状态置为 `SESSIONEND`，随后关闭底层连接；此时 `close` 不再产生高层事件。
 4.  **错误上报**: 认证失败、协商/流错误等通过 `error` 事件上报，载荷为 `ProtocolError`，用 `scope`（`sasl` / `binding` / `stream` / `protocol`）区分来源；会话从未建立时只发 `error`，不发 `session:end`（与 `session:start` 配对）。
-5.  **高层清理**: 终结会话时（主动断开、不可重试错误、重连耗尽）执行 `_cleanup()`：`removeAllListeners()` 移除所有监听器，并清空拦截器与插件注册表；`pendingPlugins` 保留，再次 `connect()` 时由 `instantiatePlugins()`/`initPlugins()` 重建插件。
+5.  **高层清理**: `finishSession()` 在同一次调用内完成清理：`removeAllListeners()` 移除所有监听器，并清空拦截器与插件实例表；`pluginRegistrations` 保留，再次 `connect()` 时由 `instantiatePlugins()`/`initPlugins()` 重建插件实例。
 
 **自动重连条件**：启用自动重连且连续失败次数未达上限（绑定成功即清零）。**socket 已建立后**的网络类断开（含首连尚未完成绑定、无错误的 clean close）会重试；`ProtocolError`（SASL/绑定/流/协议错误）在 `onError` 时直接终结会话，不进入重连，以免重复提交无效凭据；例外是 `retryable` 为 `true` 的临时错误（协商/连接超时、`system-shutdown`），交给随后的 `onClose` 判断是否重连。**建 socket 前**的失败（DNS/SRV、XEP-0368/0156 发现、传输工厂 `create` 抛错）没有 close 事件，`connect()` 只 reject 并发出 `error`，本次不调度重连。
 
@@ -101,7 +101,7 @@
 | `session:end` | 会话结束且不再重连（主动断开、对端关闭、协商失败或重连耗尽） | 清理会话资源 |
 | `error` | 连接错误（网络失败、`ProtocolError` 等；后者用 `scope` 区分为 `sasl` / `binding` / `stream` / `protocol`） | 提示失败原因；会话可能尚未建立 |
 | `connection:lost` | 已建立会话的网络断线，进入自动重连（同一次断线只发一次） | 提示不可用的断线 |
-| `reconnecting` | 每次自动重连尝试前 | 重连进度提示 |
+| `beforereconnect` | 每次自动重连尝试发起前（`transport.reconnect()` 调用前，每次重试都会触发） | 重连进度提示 |
 | `reconnected` | 自动重连成功（会话此前已建立，不再发 `session:start`） | 会话恢复后同步状态 |
 | `message/iq/presence/others` | 经过解析和插件转换后的业务数据 | 处理聊天消息、回复请求 |
 

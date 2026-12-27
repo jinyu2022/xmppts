@@ -8,11 +8,11 @@ import type { TransportEndpoint, TransportSink } from "./typing";
 import {
   StreamConnection,
   STREAM_NS as STREAM_NS_URI,
-  isStreamFeatures,
   type SendContext,
   type StanzaContext,
 } from "./stream-connection";
 import { JID } from "../JID";
+import { ProtocolError } from "@/errors";
 import logger from "@/log";
 
 const log = logger.getLogger("tcp");
@@ -113,12 +113,8 @@ export class XMPPConnection extends StreamConnection {
           this.handleFailure(error);
         }
       };
-      // "connect" / "secureConnect" 为 node net.Socket 原生事件；TLSSocket 还需等 secureConnect
-      if (this.readyEvent === "secureConnect") {
-        (socket as TLSSocket).once("secureConnect", onReady);
-      } else {
-        socket.once("connect", onReady);
-      }
+      // readyEvent 为 node Socket 原生事件名：明文 connect，TLS 需等 secureConnect
+      socket.once(this.readyEvent, onReady);
       // 连接建立超时：30 秒未建立则放弃本次连接；状态与残留由 socket "close" 监听统一清理
       this.startConnectTimer((error) => {
         // 挂起的 socket 调 end() 不会立即关闭，销毁以尽快触发 close 事件
@@ -221,22 +217,18 @@ export class XMPPConnection extends StreamConnection {
     }
   }
 
-  /** 核心处理器：stream:features:starttls —— 首次流特性：STARTTLS 决策；无 TLS 需求时转交 SASL 决策 */
+  /** 核心处理器：stream:features:starttls —— STARTTLS 决策；不升级则放行 starttls 链，由 route() 进入 SASL 决策 */
   private async onFeaturesStartTls(
     ctx: SendContext,
     next: () => Promise<void>,
   ): Promise<void> {
-    // RFC 6120 §4.3.2：stream 前缀可有可无，命名空间才是语义
-    if (!isStreamFeatures(ctx.stanza)) {
-      // 首次流特性之后只可能是 features；其他节交给 handleFailure 统一收尾
-      throw new Error(`STARTTLS 阶段收到非流特性节: ${ctx.stanza.tagName}`);
-    }
     // RFC 6120 §5.4.1：服务器宣告的 starttls 元素
-    const starttls = Array.from(
-      ctx.stanza.getElementsByTagName("starttls"),
-    ).find((element) => element.namespaceURI === XMPPConnection.STARTTLS_NS);
-    const serverRequiresTLS =
-      Boolean(starttls?.getElementsByTagName("required").length);
+    const starttls = ctx.stanza.querySelector(
+      `:scope > starttls[xmlns="${XMPPConnection.STARTTLS_NS}"]`,
+    );
+    const serverRequiresTLS = Boolean(
+      starttls?.querySelector(":scope > required"),
+    );
     // 本地方针要求 TLS，或服务器强制要求 → 升级
     if (starttls && (this.tls || serverRequiresTLS)) {
       // 将状态改为 STARTTLS，后续收到 <proceed/> 由管线处理器升级 TLS
@@ -251,20 +243,31 @@ export class XMPPConnection extends StreamConnection {
     if (this.tls) {
       throw new Error("服务器未宣告 starttls 功能");
     }
-    // 无 TLS 需求：直接开始 SASL 认证（RFC 6120 §6.4.1），与 WS 一致转交 SASL 决策处理器
-    return this.onFeaturesMechanisms(ctx, next);
+    return next();
   }
 
-  /** 核心处理器：starttls:proceed —— 校验并升级 TLS（RFC 6120 §5.4.2.3） */
+  /** 核心处理器：starttls:proceed —— 校验并升级 TLS（RFC 6120 §5.4） */
   private async onStartTls(
     ctx: StanzaContext,
     next: () => Promise<void>,
   ): Promise<void> {
-    if (ctx.stanza.localName !== "proceed") {
-      throw new Error(`STARTTLS 协商失败: ${ctx.stanza.localName}`);
+    if (ctx.stanza.namespaceURI !== XMPPConnection.STARTTLS_NS) {
+      throw new ProtocolError({
+        scope: "stream",
+        message: `STARTTLS 阶段收到非 TLS 命名空间节: ${ctx.stanza.tagName}`,
+      });
     }
-    this.upgradeToTLS();
-    return next();
+    if (ctx.stanza.localName === "proceed") {
+      this.upgradeToTLS();
+      return next();
+    }
+    throw new ProtocolError({
+      scope: "stream",
+      message:
+        ctx.stanza.localName === "failure"
+          ? "服务器拒绝 STARTTLS 协商"
+          : `STARTTLS 协商失败: ${ctx.stanza.localName}`,
+    });
   }
 
   /** 发送 RFC 6120 的 stream header */

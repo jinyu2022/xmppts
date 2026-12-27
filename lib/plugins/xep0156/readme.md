@@ -9,7 +9,7 @@
 
 | 方法 | 说明 |
 |------|------|
-| `XEP0156.resolveEndpoint(domain)`（静态） | 取 host-meta 的 `websocket` 端点 → `{ host, port?, path }`；只保留公布地址的显式端口，缺省端口由传输按最终 scheme 决定；未公布时抛错 |
+| `XEP0156.resolveEndpoint(domain)`（静态） | 取 host-meta 的 `websocket` 端点 → `{ host, port?, path }`；只接受 `wss://` 端点（XEP-0156 §4），其他 scheme 抛错；只保留公布地址的显式端口，缺省端口由传输按 `wss` 决定；未公布时抛错 |
 | `XEP0156.discoverAltXMPP(domain, timeout?)`（静态） | 拉取 `https://<domain>/.well-known/host-meta` → `{ websocket?, xbosh?, httppoll? }`（默认超时 5000ms） |
 
 > `httppoll` 非规范 §2.1 定义的关系（规范只定义 `websocket` 与 `xbosh`），属兼容性扩展。
@@ -37,5 +37,6 @@ const endpoint = await XEP0156.resolveEndpoint("example.com");
 
 - `xbosh`/`httppoll` 只做发现：库内没有对应传输实现，浏览器请使用 `ws`。
 - 用户显式提供完整 `host` + `port` 时不查询 host-meta。
-- 缺省端口不在本工具内补齐：公布地址未写端口时返回 `port: undefined`，由 `WSConnection` 按最终使用的 scheme（`tls` 决定 wss/ws）补 443/80。
-- 服务公布的地址为 `wss://` 时，`tls: false` 会按 `ws://` 连接，需要服务端同时接受明文。
+- XEP-0156 §4 要求只使用受 TLS 保护的连接 URL：公布端点不是 `wss://` 时 `resolveEndpoint` 抛错。
+- 缺省端口不在本工具内补齐：公布地址未写端口时返回 `port: undefined`，由 `WSConnection` 按连接 scheme 补端口（`wss` 对应 443，`ws` 对应 80）。
+- 工具不改写公布地址；连接 scheme 由 `WSConnection` 的 `tls` 决定（`wss`/`ws`）。

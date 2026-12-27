@@ -160,6 +160,16 @@ async function connectClient(client: XMPPConnection): Promise<MockServer> {
   return getServer();
 }
 
+/** 建立 TLS 客户端并推进到已发送 <starttls>、等待服务端 <proceed/> 的阶段 */
+async function enterStartTls(client: XMPPConnection): Promise<MockServer> {
+  const server = await connectClient(client);
+  server.acceptConnection();
+  server.expectReceived("<stream:stream");
+  server.send(STARTTLS_AUTH_FEATURES);
+  await waitForReceived(server, "<starttls");
+  return server;
+}
+
 /**
  * 完成完整的 XMPP 握手流程：TCP 连接 → 流协商 → SASL 认证 → 资源绑定.
  * 握手成功后可通过返回的 server 收发自定义 XML.
@@ -427,6 +437,60 @@ describe("XMPPConnection 传输层集成测试", () => {
     expect(client.status).toBe(Status.DISCONNECTED);
   });
 
+  it("服务器只提供不支持的 SASL 机制时按 sasl scope 报错并进入 AUTHFAIL", async () => {
+    let statusOnError: typeof client.status | undefined;
+    sinkEvents.get(client)!.once("error", () => {
+      statusOnError = client.status;
+    });
+    const error = waitForEvent<ProtocolError>(client, "error");
+    const closed = waitForEvent(client, "close");
+
+    const server = await connectClient(client);
+    server.acceptConnection();
+    server.expectReceived("<stream:stream");
+    server.send(`<stream:features xmlns:stream="http://etherx.jabber.org/streams">
+      <mechanisms xmlns="urn:ietf:params:xml:ns:xmpp-sasl">
+        <mechanism>EXTERNAL</mechanism>
+      </mechanisms>
+    </stream:features>`);
+
+    const failure = await error;
+    expect(failure).toBeInstanceOf(ProtocolError);
+    expect(failure).toMatchObject({ scope: "sasl", retryable: false });
+    expect(statusOnError).toBe(Status.AUTHFAIL);
+    await closed;
+    expect(client.status).toBe(Status.DISCONNECTED);
+  });
+
+  it("写出 <auth> 同步抛错时归入 sasl scope 与 AUTHFAIL 状态", async () => {
+    let statusOnError: typeof client.status | undefined;
+    sinkEvents.get(client)!.once("error", () => {
+      statusOnError = client.status;
+    });
+    const realSend = client.send.bind(client);
+    vi.spyOn(client, "send").mockImplementation((data) => {
+      if (typeof data === "string" && data.includes("<auth")) {
+        throw new Error("模拟写 <auth> 失败");
+      }
+      realSend(data);
+    });
+    const error = waitForEvent<ProtocolError>(client, "error");
+    const closed = waitForEvent(client, "close");
+
+    const server = await connectClient(client);
+    server.acceptConnection();
+    server.expectReceived("<stream:stream");
+    server.send(AUTH_FEATURES);
+
+    await expect(error).resolves.toMatchObject({
+      scope: "sasl",
+      message: "模拟写 <auth> 失败",
+      retryable: false,
+    });
+    expect(statusOnError).toBe(Status.AUTHFAIL);
+    await closed;
+  });
+
   /**
    * 验证服务端在流协商阶段发送 stream error 时：
    * - 客户端触发 error 事件
@@ -583,6 +647,146 @@ describe("XMPPConnection 传输层集成测试", () => {
 
     expect(tlsServer.received).toHaveLength(0);
     expect(client.status).toBe(Status.SESSIONEND);
+  });
+
+  it("STARTTLS 收到 <failure/> 时不升级 TLS，按服务器拒绝 STARTTLS 报错并终结连接", async () => {
+    client = createClient(TEST_JID, true, SERVER_ENDPOINT);
+    const error = waitForEvent<ProtocolError>(client, "error");
+    const closed = waitForEvent(client, "close");
+
+    const server = await enterStartTls(client);
+    server.send(`<failure xmlns="urn:ietf:params:xml:ns:xmpp-tls"/>`);
+
+    await expect(error).resolves.toMatchObject({
+      scope: "stream",
+      message: "服务器拒绝 STARTTLS 协商",
+      retryable: false,
+    });
+    expect(tlsConnect).not.toHaveBeenCalled();
+    await closed;
+    expect(client.status).toBe(Status.DISCONNECTED);
+  });
+
+  it("STARTTLS 收到非 xmpp-tls 命名空间的 <proceed/> 时拒绝升级", async () => {
+    client = createClient(TEST_JID, true, SERVER_ENDPOINT);
+    const error = waitForEvent<ProtocolError>(client, "error");
+
+    const server = await enterStartTls(client);
+    server.send(`<proceed xmlns="jabber:client"/>`);
+
+    const failure = await error;
+    expect(failure).toBeInstanceOf(ProtocolError);
+    expect(failure).toMatchObject({ scope: "stream", retryable: false });
+    expect(tlsConnect).not.toHaveBeenCalled();
+  });
+
+  it("STARTTLS 收到 xmpp-tls 命名空间下非 proceed/failure 节点时报协商失败", async () => {
+    client = createClient(TEST_JID, true, SERVER_ENDPOINT);
+    const error = waitForEvent<ProtocolError>(client, "error");
+
+    const server = await enterStartTls(client);
+    server.send(`<unexpected xmlns="urn:ietf:params:xml:ns:xmpp-tls"/>`);
+
+    await expect(error).resolves.toMatchObject({
+      scope: "stream",
+      message: "STARTTLS 协商失败: unexpected",
+    });
+    expect(tlsConnect).not.toHaveBeenCalled();
+  });
+
+  it("明文 TCP 上 starttls 与 mechanisms 管线依次各执行一次后发出 <auth>", async () => {
+    const order: string[] = [];
+    client.pipeline
+      .use("stream:features:starttls", async (_ctx, next) => {
+        order.push("starttls");
+        await next();
+      })
+      .use("stream:features:mechanisms", async (_ctx, next) => {
+        order.push("mechanisms");
+        await next();
+      });
+
+    const server = await connectClient(client);
+    server.acceptConnection();
+    server.expectReceived("<stream:stream");
+    server.send(AUTH_FEATURES);
+
+    await waitForReceived(server, "<auth");
+    expect(order).toEqual(["starttls", "mechanisms"]);
+    expect(client.status).toBe(Status.AUTHENTICATING);
+  });
+
+  it("STARTTLS TCP 首个 <features> 不触发 mechanisms 管线，TLS 建立后的 <features> 触发一次", async () => {
+    client = createClient(TEST_JID, true, SERVER_ENDPOINT);
+    const onMechanisms = vi.fn();
+    client.pipeline.use("stream:features:mechanisms", (_ctx, next) => {
+      onMechanisms();
+      return next();
+    });
+
+    const server = await enterStartTls(client);
+    expect(onMechanisms).not.toHaveBeenCalled();
+
+    server.send(`<proceed xmlns="urn:ietf:params:xml:ns:xmpp-tls"/>`);
+    const tlsServer = await vi.waitFor(() => {
+      const current = getServer();
+      if (current !== server) return current;
+      throw new Error("TLS socket 尚未创建");
+    });
+    tlsServer.secureConnect();
+    await waitForReceived(tlsServer, "<stream:stream");
+
+    tlsServer.send(AUTH_FEATURES);
+    await waitForReceived(tlsServer, "<auth");
+    expect(onMechanisms).toHaveBeenCalledTimes(1);
+  });
+
+  it("mechanisms 中间件挂起窗口（STREAM_ESTABLISHED）内的普通 stanza 不投递给业务层", async () => {
+    const onStanza = vi.fn();
+    sinkEvents.get(client)!.on("stanza", onStanza);
+    let statusInWindow: typeof client.status | undefined;
+    client.pipeline.use("stream:features:mechanisms", async (_ctx, next) => {
+      statusInWindow = client.status;
+      getServer().send(
+        `<message xmlns="jabber:client" from="romeo@montague.lit" to="juliet@capulet.lit"><body>early</body></message>`,
+      );
+      // 让入站 route() 的微任务跑完，若误入 default 分支会在这里暴露
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await next();
+    });
+
+    const server = await connectClient(client);
+    server.acceptConnection();
+    server.expectReceived("<stream:stream");
+    server.send(AUTH_FEATURES);
+
+    await waitForReceived(server, "<auth");
+    expect(statusInWindow).toBe(Status.STREAM_ESTABLISHED);
+    expect(onStanza).not.toHaveBeenCalled();
+    expect(client.status).toBe(Status.AUTHENTICATING);
+  });
+
+  it("STREAM_ESTABLISHED 窗口内收到 <stream:error> 仍按流错误处理", async () => {
+    client.pipeline.use("stream:features:mechanisms", async (ctx, next) => {
+      getServer().send(
+        `<stream:error xmlns:stream="http://etherx.jabber.org/streams"><policy-violation xmlns="urn:ietf:params:xml:ns:xmpp-streams"/></stream:error>`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      // 流已因流错误关闭，不再继续写出 <auth>
+      ctx.outgoing = undefined;
+      await next();
+    });
+    const error = waitForEvent<ProtocolError>(client, "error");
+
+    const server = await connectClient(client);
+    server.acceptConnection();
+    server.expectReceived("<stream:stream");
+    server.send(AUTH_FEATURES);
+
+    await expect(error).resolves.toMatchObject({
+      scope: "stream",
+      condition: "policy-violation",
+    });
   });
 
   /**
