@@ -26,7 +26,8 @@ interface ParserEvents {
 export class Parser extends Emitter<ParserEvents> {
   public tree: XMPPElement | null = null;
   public error: Error | null = null;
-  private parser?: LtxParser;
+  // 构造函数中即通过 _setupParser 完成初始化，后续使用无需再做空值断言
+  private parser!: LtxParser;
   private currentElement: XMPPElement | null = null;
   /** 流头元素：不进树，仅作为顶层元素的 xmlns 解析上下文 */
   private streamRoot: XMPPElement | null = null;
@@ -45,6 +46,8 @@ export class Parser extends Emitter<ParserEvents> {
 
     // startElement: 当遇到开始标签时创建一个新的 Element 实例
     this.parser.on("startElement", (name: string, attrs: Readonly<Record<string, string>>) => {
+      // 熔断：LtxParser 在一次 write 内同步连续触发回调，write() 入口的 error 检查拦不住本次块内已开始的后续回调
+      if (this.error) return;
       // 创建节点：直接接管 LtxParser 产出的属性表（已冻结），省去逐键拷贝
       const child = XMPPElement._createElementAdoptingAttrs(name, attrs);
       // 【XMPP流式处理】流头不进树：后续 Stanza 因此各自成为顶层元素，闭合时触发 'tree'。
@@ -58,8 +61,10 @@ export class Parser extends Emitter<ParserEvents> {
       this.currentElement = this.currentElement ? this.currentElement.appendChild(child) : child;
     });
 
-    // endElement: 当遇到结束标签时，按层级回退或完成整棵树
-    this.parser.on("endElement", (name: string, selfClosing: boolean) => {
+    // endElement: 当遇到结束标签时按层级回退；根节点闭合时发出 tree
+    this.parser.on("endElement", (name: string) => {
+      // 熔断：标签错配已置位 error 时，忽略当前块内剩余的结束标签，不再回退节点或闭合根节点派发 tree
+      if (this.error) return;
       if (!this.currentElement) {
         // 【XMPP流式处理】闭合的流头（</stream:stream>）是流结束标记：
         // 上报 streamEnd 供连接层完成关闭，不能静默吞掉（流尾负责关闭）
@@ -67,43 +72,38 @@ export class Parser extends Emitter<ParserEvents> {
           this.emit("streamEnd");
           return;
         }
-        // 无当前元素但收到了结束标签（不一致的文档）
         this.error = new Error(`Unexpected end tag: ${name}`);
         this.emit("error", this.error);
         return;
       }
 
-      if (name === this.currentElement.tagName) {
-        // 如果有父节点，回退到父节点；否则说明该节点可能是根节点
-        if (this.currentElement.parentNode) {
-          this.currentElement = this.currentElement.parentNode;
-        } else {
-          // 根节点完全闭合，保存为最终树并清空当前节点
-          this.tree = this.currentElement;
-          // 流头只作为命名空间上下文，不建立 parentNode（顶层元素本身也不进流头的 childNodes）
-          this.currentElement._setNamespaceScope(this.streamRoot);
-          this.emit("tree", this.tree);
-          this.currentElement = null;
-        }
-      } else if (!selfClosing) {
-        // 结束标签与当前元素名称不匹配（非自闭合标签）
+      // 自闭合标签由 LtxParser 紧接 startElement 发出同名 endElement，同样走此处正常回退；走到这里名字不同即为错配
+      if (name !== this.currentElement.tagName) {
         this.error = new Error(`Mismatched end tag: expected ${this.currentElement.tagName}, got ${name}`);
         this.emit("error", this.error);
+        return;
       }
-      // 如果是自闭合标签，el 已经在 startElement 中回退，无需额外处理
+
+      // 如果有父节点，回退到父节点；否则说明该节点是根节点
+      if (this.currentElement.parentNode) {
+        this.currentElement = this.currentElement.parentNode;
+      } else {
+        // 根节点完全闭合，保存为最终树并清空当前节点
+        this.tree = this.currentElement;
+        // 流头只作为命名空间上下文，不建立 parentNode（顶层元素本身也不进流头的 childNodes）
+        this.currentElement._setNamespaceScope(this.streamRoot);
+        this.emit("tree", this.tree);
+        this.currentElement = null;
+      }
     });
 
     // text: 文本事件将内容追加到当前元素
     this.parser.on("text", (str: string) => {
+      // 熔断：出错后不再向当前节点追加本次块内剩余的文本
+      if (this.error) return;
       if (this.currentElement) {
         this.currentElement.append(str);
       }
-    });
-
-    // error: 底层解析器发生错误时，记录并向外部转发 error 事件
-    this.parser.on("error", (e: Error) => {
-      this.error = e;
-      this.emit("error", e);
     });
   }
 
@@ -117,7 +117,7 @@ export class Parser extends Emitter<ParserEvents> {
     // 流重启后会有新的流头，旧的命名空间上下文必须丢弃
     this.streamRoot = null;
     // 移除旧解析器的所有监听器，并创建一个新的 LtxParser 实例
-    this.parser!.removeAllListeners();
+    this.parser.removeAllListeners();
     this._setupParser();
   }
 
@@ -126,23 +126,20 @@ export class Parser extends Emitter<ParserEvents> {
    */
   public write(data: string | Buffer): void {
     if (this.error) return;
-    this.parser!.write(data);
+    this.parser.write(data);
   }
 
   /**
-   * end: 结束输入并在没有错误时根据解析结果触发 'tree' 或 'error'。
+   * end: 结束输入并校验完整性。根节点闭合时已由 endElement 发出 tree，此处不重复派发。
    */
   public end(data?: string | Buffer): void {
     if (this.error) return;
 
-    this.parser!.end(data);
+    this.parser.end(data);
 
     if (!this.error) {
-      if (this.tree) {
-        // 解析成功，发送完整的解析树
-        this.emit("tree", this.tree);
-      } else {
-        // 输入结束但未生成完整树（例如文档不完整），触发错误
+      // 根节点闭合时已由 endElement 发出 tree；此处只检查未闭合内容或完全无根节点
+      if (this.currentElement || !this.tree) {
         this.error = new Error("Incomplete document");
         this.emit("error", this.error);
       }
@@ -155,7 +152,6 @@ export class Parser extends Emitter<ParserEvents> {
    * @returns 解析后的 Element 树。
    */
   public static parse(data: string | Buffer): XMPPElement {
-    // 允许传入一个自定义的 Parser 构造函数作为 options
     const p = new Parser();
     // 两者只在下面的回调里赋值，初始化器用于消除「使用前未赋值」检查
     let result: XMPPElement | null = null;

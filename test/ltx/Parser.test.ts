@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { Parser } from '../../lib/ltx/Parser.js';
 import { XMPPElement } from '../../lib/ltx/Element.js';
+import { XMPPConnection } from '../../lib/transport/tcp.js';
+import { JID } from '../../lib/JID.js';
 
 describe('Parser (Integration with LtxParser)', () => {
   it('应该正确解析一个简单的自闭合元素', () => {
@@ -103,6 +105,64 @@ describe('Parser (Integration with LtxParser)', () => {
       parser.write(xml);
       parser.end();
     });
+  });
+
+  it('标签错配报错后不再发出 tree，TCP 也不误投递 stanza', () => {
+    // RFC 6121 §5.2.2 聊天消息 + XEP-0203 delay，将 </body> 改为错配闭合标签
+    const chatMsg =
+      '<message xmlns="jabber:client" from="juliet@example.com/balcony" id="aab1a" to="romeo@example.net" type="chat" xml:lang="en">' +
+      '<body>Wherefore art thou, Romeo?</body>' +
+      '<delay xmlns="urn:xmpp:delay" from="capulet.com" stamp="2002-09-10T23:08:25Z">Offline Storage</delay>' +
+      '</message>';
+    const broken = chatMsg.replace('</body>', '</wrong>');
+    const p = new Parser();
+    const events: string[] = [];
+    p.on('error', () => events.push('error'));
+    p.on('tree', () => events.push('tree'));
+    p.write(broken);
+    p.end();
+    expect(events).toEqual(['error']);
+    expect(() => Parser.parse(broken)).toThrow('Mismatched end tag');
+
+    const received: string[] = [];
+    const errors: string[] = [];
+    const sink = {
+      onBound() {},
+      onStanza(s: { tagName: string }) { received.push(s.tagName); },
+      onError(e: Error) { errors.push(e.message); },
+      onClose() {},
+    };
+    const conn = new XMPPConnection(
+      new JID('juliet@example.com/balcony'), 'pw', sink, false,
+      { host: '127.0.0.1', port: 5222 },
+    );
+    (conn as unknown as { parser: { write(s: string): void } }).parser.write(broken);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(received).toEqual([]);
+  });
+
+  it('end() 不重复派发 tree，未闭合尾部抛 Incomplete document', () => {
+    // RFC 6121 §5.2.2 聊天消息与 RFC 6121 §2.1.3 roster 结果
+    const chatMsg =
+      '<message xmlns="jabber:client" from="juliet@example.com/balcony" id="aab1a" to="romeo@example.net" type="chat" xml:lang="en">' +
+      '<body>Wherefore art thou, Romeo?</body>' +
+      '<delay xmlns="urn:xmpp:delay" from="capulet.com" stamp="2002-09-10T23:08:25Z">Offline Storage</delay>' +
+      '</message>';
+    const roster =
+      '<iq xmlns="jabber:client" id="bv1bs71f" type="result">' +
+      '<query xmlns="jabber:iq:roster"><item jid="mercutio@example.org" subscription="both"/></query></iq>';
+
+    const p = new Parser();
+    let trees = 0;
+    p.on('tree', () => trees++);
+    p.write(chatMsg);
+    p.end();
+    expect(trees).toBe(1);
+
+    expect(Parser.parse(chatMsg).getAttribute('id')).toBe('aab1a');
+    // 去掉 </message> 的 chatMsg 属未闭合流输入
+    expect(() => Parser.parse(chatMsg.replace('</message>', ''))).toThrow('Incomplete document');
+    expect(() => Parser.parse(`${roster}${chatMsg.replace('</message>', '')}`)).toThrow('Incomplete document');
   });
 
   it('应该正确解析<?xml ...?> 声明', () => {

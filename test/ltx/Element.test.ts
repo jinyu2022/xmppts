@@ -442,10 +442,73 @@ describe('XMPPElement', () => {
       expect(b.matches(':scope')).toBe(true);
     });
 
+    it('单独 :scope 不匹配起点自身，也不影响子代链选择器', () => {
+      const { root, b } = build();
+      expect(root.querySelector(':scope')).toBeNull();
+      expect(root.querySelectorAll(':scope')).toHaveLength(0);
+      expect(root.querySelector(':scope > a > b')).toBe(b);
+      expect(root.querySelectorAll(':scope > a > b')).toHaveLength(1);
+    });
+
     it('带 :scope 的后代组合仍从当前元素开始匹配', () => {
       const { root, b } = build();
       expect(root.querySelector(':scope a > b')).toBe(b);
       expect(root.querySelector(':scope > a b')).toBe(b);
+    });
+
+    it('单步选择器返回精确文档序且与 :scope 和列表结果一致', () => {
+      // XEP-0030 disco#info 结果（2 个 identity + 8 个 feature）
+      const disco = Parser.parse(
+        `<iq xmlns="jabber:client" from="shakespeare.lit" id="info1" to="romeo@montague.lit/orchard" type="result">` +
+        `<query xmlns="http://jabber.org/protocol/disco#info">` +
+        `<identity category="conference" name="Chat Rooms" type="text"/>` +
+        `<identity category="server" name="Shakespeare IM" type="im"/>` +
+        `<feature var="http://jabber.org/protocol/disco#info"/>` +
+        `<feature var="http://jabber.org/protocol/disco#items"/>` +
+        `<feature var="http://jabber.org/protocol/muc"/>` +
+        `<feature var="http://jabber.org/protocol/pubsub"/>` +
+        `<feature var="jabber:iq:register"/>` +
+        `<feature var="jabber:iq:roster"/>` +
+        `<feature var="urn:xmpp:carbons:2"/>` +
+        `<feature var="urn:xmpp:ping"/>` +
+        `</query></iq>`
+      );
+      const features = disco.querySelectorAll('feature');
+      expect(Array.from(features).map((f) => f.getAttribute('var'))).toEqual([
+        'http://jabber.org/protocol/disco#info',
+        'http://jabber.org/protocol/disco#items',
+        'http://jabber.org/protocol/muc',
+        'http://jabber.org/protocol/pubsub',
+        'jabber:iq:register',
+        'jabber:iq:roster',
+        'urn:xmpp:carbons:2',
+        'urn:xmpp:ping',
+      ]);
+      expect(Array.from(disco.querySelectorAll('feature[var="urn:xmpp:ping"]'))).toEqual([
+        disco.querySelector('feature[var="urn:xmpp:ping"]'),
+      ]);
+      const fromList = Array.from(disco.querySelectorAll('identity, feature')).filter((e) => e.tagName === 'feature');
+      expect(Array.from(features)).toEqual(fromList);
+
+      // RFC 6121 §2.1.3 roster 结果（4 个 item）
+      const roster = Parser.parse(
+        `<iq xmlns="jabber:client" id="bv1bs71f" type="result"><query xmlns="jabber:iq:roster">` +
+        `<item jid="benvolio@example.org" name="Benvolio" subscription="both"/>` +
+        `<item jid="mercutio@example.org" name="Mercutio" subscription="both"/>` +
+        `<item jid="nurse@example.com" name="Nurse" subscription="from"/>` +
+        `<item jid="romeo@example.net" name="Romeo" subscription="to"/>` +
+        `</query></iq>`
+      );
+      const items = roster.querySelectorAll('item');
+      expect(Array.from(items).map((i) => i.getAttribute('jid'))).toEqual([
+        'benvolio@example.org',
+        'mercutio@example.org',
+        'nurse@example.com',
+        'romeo@example.net',
+      ]);
+      expect(Array.from(items)).toEqual(Array.from(roster.querySelectorAll(':scope > query > item')));
+      expect(roster.querySelectorAll('item, item')).toHaveLength(4);
+      expect(disco.querySelectorAll(':scope')).toHaveLength(0);
     });
 
     it('带前缀名称用 | 或转义匹配 tagName，localName 直接可用', () => {

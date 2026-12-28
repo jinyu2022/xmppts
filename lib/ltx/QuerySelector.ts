@@ -57,10 +57,7 @@ export default class QuerySelector {
     const groups = this.parse(selector, "querySelector");
     // `:scope > a > b` 只可能出现在直接子元素链上，不必扫描整棵子树
     if (groups.length === 1 && this.isScopedChildChain(groups[0])) {
-      const group = groups[0];
-      return group.length === 1
-        ? null
-        : this.findScopedChild(node, group, 1, node);
+      return this.findScopedChild(node, groups[0], 1, node);
     }
     const stack: XMPPElement[] = [];
     this.pushChildren(stack, node);
@@ -91,6 +88,23 @@ export default class QuerySelector {
     selector: string,
   ): XMPPElement[] {
     const groups = this.parse(selector, "querySelectorAll");
+    // 单组单步选择器（如 "item"、"[type='chat']"）每个后代至多命中一次，前序遍历即为文档序，
+    // 直接收集即可，省去 Set 去重与第二轮全树重排
+    if (groups.length === 1 && groups[0].length === 1) {
+      const item = groups[0][0];
+      const result: XMPPElement[] = [];
+      const stack: XMPPElement[] = [];
+      this.pushChildren(stack, node);
+      while (stack.length > 0) {
+        const current = stack.pop()!;
+        if (this.matchesItem(current, item, node)) {
+          result.push(current);
+        }
+        this.pushChildren(stack, current);
+      }
+      return result;
+    }
+
     // `:scope > a > b` 只在直接子元素链上，按链收集即为文档序
     if (groups.length === 1 && this.isScopedChildChain(groups[0])) {
       const result: XMPPElement[] = [];
@@ -232,6 +246,7 @@ export default class QuerySelector {
 
   /** 选择器组是否为纯 `:scope` 开头、且后续全是子代组合符（`:scope > a > b`） */
   private static isScopedChildChain(items: readonly SelectorItem[]): boolean {
+    if (items.length < 2) return false;
     const first = items[0];
     if (
       !first.scope ||
