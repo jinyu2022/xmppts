@@ -48,7 +48,7 @@ export class Parser extends Emitter<ParserEvents> {
     this.parser.on("startElement", (name: string, attrs: Readonly<Record<string, string>>) => {
       // 熔断：LtxParser 在一次 write 内同步连续触发回调，write() 入口的 error 检查拦不住本次块内已开始的后续回调
       if (this.error) return;
-      // 创建节点：直接接管 LtxParser 产出的属性表（已冻结），省去逐键拷贝
+      // 创建节点：直接接管 LtxParser 产出的属性表，省去逐键拷贝
       const child = XMPPElement._createElementAdoptingAttrs(name, attrs);
       // 【XMPP流式处理】流头不进树：后续 Stanza 因此各自成为顶层元素，闭合时触发 'tree'。
       // 但必须保留它作为顶层元素的 xmlns 解析上下文，否则继承自流头的命名空间解析不出来。

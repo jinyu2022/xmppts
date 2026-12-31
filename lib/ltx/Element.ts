@@ -4,16 +4,9 @@ import {
 } from "./XMPPElementCollection.js";
 import { escapeXML, escapeXMLText } from "./escape.js";
 import QuerySelector from "./QuerySelector.js";
+import { EMPTY_ATTRS } from "./LtxParser.js";
 /** DOM-inspired：文本节点用 string，元素节点用 XMPPElement */
 type XMPPNode = XMPPElement | string;
-
-/**
- * 无属性元素共享的空属性表（null 原型 + 冻结）。
- * 冻结同时是「这张表不属于本元素」的标记：首次写入属性时才复制成自己的表。
- */
-const EMPTY_ATTRS = Object.freeze(
-  Object.create(null) as Record<string, string>,
-);
 
 /**
  * DOM-inspired XML 元素（XMPP/LTX）。
@@ -33,17 +26,18 @@ export class XMPPElement {
   private _nsScope: XMPPElement | null = null;
   /** 内部可写子节点列表 */
   private _childNodes: XMPPNode[] = [];
-  /** 无原型属性表，允许安全使用 constructor、toString、__proto__ 等 XML 属性名；冻结表示这张表不属于本元素（共享空表或解析器交出的表） */
+  /** 无原型属性表，允许安全使用 constructor、toString、__proto__ 等 XML 属性名 */
   private _attrs: Record<string, string> = EMPTY_ATTRS;
+  /** 是否独占持有本元素的属性表（false 表示与 EMPTY_ATTRS 或克隆方共享 _attrs，写/删前由 _ensureAttrs 复制分离） */
+  private _ownsAttrs = false;
 
-  /** 取可写的属性表：冻结表（共享空表或解析器交出的表）首次写入时复制成自己的表 */
+  /** 取本元素独占可写的属性表：共享表在首次写/删属性时复制为自有表 */
   private _ensureAttrs(): Record<string, string> {
-    if (this._attrs === EMPTY_ATTRS) {
-      this._attrs = Object.create(null) as Record<string, string>;
-    } else if (Object.isFrozen(this._attrs)) {
+    if (!this._ownsAttrs) {
       const own = Object.create(null) as Record<string, string>;
-      Object.assign(own, this._attrs);
+      if (this._attrs !== EMPTY_ATTRS) Object.assign(own, this._attrs);
       this._attrs = own;
+      this._ownsAttrs = true;
     }
     return this._attrs;
   }
@@ -63,7 +57,8 @@ export class XMPPElement {
     this.tagName = (tagName || qualifiedName)!;
 
     if (namespaceURI) {
-      // 新建元素的 _attrs 必为共享空表，直接换成本元素的表
+      // 新建元素的 _attrs 必为共享空表，直接换成本元素独占的表
+      this._ownsAttrs = true;
       this._attrs = Object.create(null) as Record<string, string>;
       this._attrs[this.prefix ? `xmlns:${this.prefix}` : "xmlns"] =
         namespaceURI;
@@ -105,26 +100,33 @@ export class XMPPElement {
   }
 
   /**
-   * 递归向上查找给定前缀的命名空间 URI。
+   * 沿父链向上查找给定前缀的命名空间 URI。
    * @param prefix 要查找的前缀，null 表示默认命名空间。
    * @returns 命名空间 URI 或 null。
    */
   protected _findNS(prefix: string | null): string | null {
+    // 先查自身属性；未命中再沿结构父链查找，顶层元素落到解析器挂上的流头命名空间上下文
     if (prefix) {
       /* 带前缀的命名空间 */
       const attr = "xmlns:" + prefix;
-      if (this._attrs[attr] !== undefined) {
-        return this._attrs[attr] || null;
+      if (this._attrs[attr] !== undefined) return this._attrs[attr] || null;
+      let cur = this._parentNode ?? this._nsScope;
+      while (cur) {
+        const v = cur._attrs[attr];
+        if (v !== undefined) return v || null;
+        cur = cur._parentNode ?? cur._nsScope;
       }
-    } else {
-      /* 默认命名空间 */
-      if (this._attrs.xmlns !== undefined) {
-        return this._attrs.xmlns || null;
-      }
+      return null;
     }
-    // 先沿结构父链查找；顶层元素（无结构父节点）再落到解析器挂上的流头命名空间上下文
-    const parent = this._parentNode ?? this._nsScope;
-    return parent ? parent._findNS(prefix) : null;
+    /* 默认命名空间 */
+    if (this._attrs.xmlns !== undefined) return this._attrs.xmlns || null;
+    let cur = this._parentNode ?? this._nsScope;
+    while (cur) {
+      const v = cur._attrs.xmlns;
+      if (v !== undefined) return v || null;
+      cur = cur._parentNode ?? cur._nsScope;
+    }
+    return null;
   }
 
   /**
@@ -154,11 +156,9 @@ export class XMPPElement {
   /**
    * 仅供解析器使用：接管一张 SAX 层产出、此后不再写入的属性表，省去逐键拷贝。
    *
-   * 接管前该表已冻结（调用方保证），冻结即「不属于本元素」的标记：
-   * 元素之后写属性时会先复制成自己的表，因此通过 `startElement` 事件
-   * 拿到同一张表的监听方不会被元素改动影响。
+   * 非空表作为本元素的初始属性表；共享空表（EMPTY_ATTRS）不接管，首次写属性时再建表。
    * @param tagName 元素的标签名
-   * @param attrs SAX 产出的属性表；类型上只读，调用方交出后不得再写入
+   * @param attrs SAX 产出的属性表；类型上只读，交出后调用方不得再写入
    * @returns 新创建的 XMPPElement 实例
    * @private
    */
@@ -167,7 +167,11 @@ export class XMPPElement {
     attrs: Readonly<Record<string, string>>,
   ): XMPPElement {
     const el = new XMPPElement(tagName);
-    el._attrs = attrs;
+    // 共享空表不接管；非空表此后解析器不再写入，直接接管（后续若经 cloneNode 共享，首次写/删时再分离）
+    if (attrs !== EMPTY_ATTRS) {
+      el._attrs = attrs;
+      el._ownsAttrs = true;
+    }
     return el;
   }
 
@@ -227,7 +231,7 @@ export class XMPPElement {
    */
   public removeAttribute(name: string): void {
     const key = String(name);
-    // 表里没有该属性时无需复制（冻结表是共享的）
+    // 表里没有该属性时无需建表
     if (key in this._attrs) {
       delete this._ensureAttrs()[key];
     }
@@ -533,12 +537,10 @@ export class XMPPElement {
    */
   public cloneNode(deep = false): XMPPElement {
     const clone = new XMPPElement(this.tagName);
-    // 共享空表与解析器交出的冻结表都靠写时复制，只有自有的可写表需要独立一份
-    if (this._attrs !== EMPTY_ATTRS) {
-      clone._attrs = Object.isFrozen(this._attrs)
-        ? this._attrs
-        : Object.assign(Object.create(null) as Record<string, string>, this._attrs);
-    }
+    // 源与副本共享同一属性表，任一方首次写/删属性时经 _ensureAttrs 复制分离
+    clone._attrs = this._attrs;
+    this._ownsAttrs = false;
+    clone._ownsAttrs = false;
     if (deep) {
       for (const child of this._childNodes) {
         if (typeof child === "string") {

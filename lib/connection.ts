@@ -777,6 +777,8 @@ export class Connection extends Emitter<SocketEventMap> {
    * @returns 返回 instance
    */
   private transformExtensions<T extends StanzaBase>(instance: T): T {
+    // 未注册任何 stanza 转换器时不会修改实例，直接返回
+    if (this.stanzaPlugins.size === 0) return instance;
     /** 已访问对象，防止转换结果中的循环引用或 handler 返回输入元素本身导致无限递归 */
     const visited = new Set<unknown>();
     // 构造阶段产出的字段（如 error 的附加条件元素）按同一规则转换

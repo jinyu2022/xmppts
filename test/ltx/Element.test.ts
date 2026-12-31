@@ -160,6 +160,21 @@ describe('XMPPElement', () => {
       expect(el.getAttribute('a')).toBe('1');
       expect(child.getAttribute('b')).toBe('2');
     });
+
+    it('解析树的原件与副本写/删属性双向隔离', () => {
+      const el = Parser.parse('<x a="1" b="2"><child c="3" d="4"/></x>');
+      const clone = el.cloneNode(true);
+
+      // 先改原件（源侧复制分离），再改副本（副本侧复制分离）
+      el.setAttribute('a', 'src-a');
+      el.removeAttribute('b');
+      clone.setAttribute('b', 'clone-b');
+      el.children[0].setAttribute('c', 'src-c');
+      clone.children[0].removeAttribute('c');
+
+      expect(el.toXMLString()).toBe('<x a="src-a"><child c="src-c" d="4"/></x>');
+      expect(clone.toXMLString()).toBe('<x a="1" b="clone-b"><child d="4"/></x>');
+    });
   });
 
   describe('getAttribute', () => {

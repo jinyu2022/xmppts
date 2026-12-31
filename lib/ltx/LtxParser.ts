@@ -24,10 +24,10 @@ const STATE_ATTR_VALUE = 8;
 const STATE_CDATA = 9;
 // const STATE_IGNORE_CDATA = 10; // 原始代码中未使用，此处省略
 /**
- * 无属性标签共享的空属性表（null 原型 + 冻结）。
- * 解析器不再为每个标签分配空表，遇到第一个属性值时才换成真正的属性表。
+ * 无属性元素/标签共享的空属性表（null 原型 + 模块加载时冻结一次）。
+ * 仅作无属性占位共用，首次写属性时换成本元素自己的表；冻结仅防止共享表被意外写入。
  */
-const EMPTY_ATTRS = Object.freeze(
+export const EMPTY_ATTRS = Object.freeze(
   Object.create(null) as Record<string, string>,
 );
 /**
@@ -37,7 +37,7 @@ interface LtxParserEvents {
   /**
    * 开始标签事件
    * @param tagName 标签名
-   * @param attrs 属性表；已冻结，监听方只读，需要修改时先自行复制
+   * @param attrs 属性表（类型上只读，运行时不冻结）；监听方不应修改，需要修改时先自行复制
    */
   startElement: [tagName: string, attrs: Readonly<Record<string, string>>];
   /** 结束标签事件 */
@@ -82,9 +82,7 @@ export class LtxParser extends Emitter<LtxParserEvents> {
     if (!tagName) return;
 
     if (!endTag) {
-      // 先冻结再 emit：属性表交给监听方（Parser）后由元素直接接管，冻结用于标记"这张表不属于元素"
-      Object.freeze(attrs);
-      // 遇到开始标签 -> 触发 startElement
+      // 属性表交出后解析器不再写入（下一张非空表会另建），由监听方接管；只读由事件类型的 Readonly 约束
       this.emit("startElement", tagName, attrs);
       // 若为自闭合标签，同时触发 endElement
       if (this.selfClosing) {
