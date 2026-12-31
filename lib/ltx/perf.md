@@ -209,7 +209,7 @@ perf 实测（`FORM`）：`children` 85 ns，`firstElementChild` 10 ns。200 子
 - **兄弟轴 O(k²)**：[Element.ts#L282-L295](Element.ts#L282-L295) 的 `previousElementSibling` 与 [#L297-L310](Element.ts#L297-L310) 的 `nextElementSibling` 都用 `_childNodes.indexOf(this)` 定位，每次 O(兄弟数)；`~` 组合符的链式收集（[QuerySelector.ts#L203-L215](QuerySelector.ts#L203-L215)）因此是 O(k²)。`lib/` 全量搜索无 `+` / `~` 调用点，先登记：修法可选元素级缓存"子元素数组 + 兄弟下标"，或把 `~` 分支改成一次线性扫描。
 - **相邻文本节点不合并**：与 DOM 语义一致（真 DOM 也不自动合并，需 `normalize()`），且只在"注释/指令/CDATA 夹在文本之间"或调用方多次 `append` 时产生，属非缺陷。
 - **`createElement` 走 null-proto 逐键写入**（6 属性 758 ns；bench 4 属性 324.6 ns）：换取的是 `__proto__` / `constructor` 这类属性名的安全，代价约 +53 ns/属性，而且只有出站构造路径付（解析路径已接管冻结表）。
-- **`_findNS` / 遍历改迭代**：只对深树值钱（XMPP 深度 ≤ 8），且注意上一条的配对结论（无脑迭代化可能更慢）。深链栈溢出属已知限制。
+- **`_findNS` / 遍历改迭代**：只对深树值钱（XMPP 深度 ≤ 8），且注意上一条的配对结论（无脑迭代化可能更慢）。深链栈溢出属已知限制。`_findNS` 已随 fix-plan 第 12 项改为沿父链迭代（消除深链栈溢出，非性能导向）；其余递归遍历仍保持原样。
 - **`EventEmitter` 的 3 个解析事件**：配对实测约 6%~9%，收益有限。
 - **用法反模式：每条 stanza 重喂流头**：配对实测比复用 `Parser` 实例多花 **49.31%**（3.565 vs 2.365 µs，门槛 ±3.80%）。同一条 TCP 连接上的所有 stanza 应当喂给同一个实例（复用 vs 每条新建的构造开销可忽略：89.03 vs 88.07 MiB/s）。库这边可做的是在 [lib/README.md](../README.md) 或 `Parser.parse()` 的文档里写明"仅用于单条 stanza，流式场景请复用实例"。
 - **`unescapeXMLText` 的数字实体**：每次调用 1 517 ns（数字实体要 `String.fromCodePoint`，是反转义里最贵的一支）；`unescapeXML` 命名实体 730 ns / 45 字符、无实体短路 32 ns，无特殊字符的 `escapeXMLText` 98 ns / 68 字符。XMPP 正文里最常见的是 URL 里的 `&`，密度上不去。
