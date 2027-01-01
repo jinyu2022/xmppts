@@ -176,7 +176,7 @@ export class Message extends StanzaBase {
   constructor(stanza: XMPPElement, connection: Connection) {
     super(stanza, connection);
     const { type, subject, subjects, body, bodies, thread } =
-      Message.parseMessage(stanza).message;
+      Message.parseFields(stanza);
     this.type = type;
     this.subject = subject;
     this.subjects = subjects;
@@ -199,11 +199,34 @@ export class Message extends StanzaBase {
       [key: string]: XMPPElement | string | JID | null | Record<string, string>;
     }
   > {
-    // const id = message.getAttribute("id");
-    let to: JID | string | null = message.getAttribute("to");
-    let from: JID | string | null = message.getAttribute("from");
-    to = to ? new JID(to) : null;
-    from = from ? new JID(from) : null;
+    const toAttr = message.getAttribute("to");
+    const fromAttr = message.getAttribute("from");
+    const children: Record<string, XMPPElement> = {};
+    const { type, subject, subjects, body, bodies, thread } =
+      Message.parseFields(message, children);
+    return {
+      message: {
+        ...children,
+        to: toAttr ? new JID(toAttr) : null,
+        from: fromAttr ? new JID(fromAttr) : null,
+        type,
+        subject,
+        subjects,
+        body,
+        bodies,
+        thread
+      },
+    };
+  }
+
+  /**
+   * 解析 message 主体字段（不解析 to/from），供构造器与 parseMessage 共用；
+   * 传入 children 时按 `<tagName>-<index>` 一并收集其余直接子元素
+   */
+  private static parseFields(
+    message: XMPPElement,
+    children?: Record<string, XMPPElement>
+  ) {
     // RFC 6121 §5.2.2：未携带或不认识 type 时一律按 normal 处理
     const rawType = message.getAttribute("type");
     let type: MsgType = "normal";
@@ -212,23 +235,24 @@ export class Message extends StanzaBase {
     } else {
       log.warn(rawType ? `未知的 message type: ${rawType}，按 normal 处理` : "message 节点缺少 type 属性，按 normal 处理");
     }
-    
-    // 单次遍历分组:subject/body 归组，thread 取第一个，其余子节点进 children
+
+    // 单次遍历分组:subject/body 归组，thread 单独记录，其余子节点按需进 children
     const grouped: Record<"subject" | "body", XMPPElement[]> = {
       subject: [],
       body: [],
     };
-    const children: Record<string, XMPPElement> = {};
     let thread: string | null = null;
-    for (const [index, child] of Array.from(message.children).entries()) {
+    let index = 0;
+    for (const child of message.children) {
       if (child.tagName === "subject" || child.tagName === "body") {
         grouped[child.tagName].push(child);
       } else if (child.tagName === "thread") {
         // RFC 6121 §5.2.5：thread 至多一个
         thread = child.textContent;
-      } else {
+      } else if (children) {
         children[`${child.tagName}-${index}`] = child;
       }
+      index++;
     }
     const [subject, subjects] = Message.collectLocalized(
       grouped.subject,
@@ -238,19 +262,7 @@ export class Message extends StanzaBase {
       grouped.body,
       "body"
     );
-    return {
-      message: {
-        ...children,
-        to,
-        from,
-        type,
-        subject,
-        subjects,
-        body,
-        bodies,
-        thread
-      },
-    };
+    return { type, subject, subjects, body, bodies, thread };
   }
 
   /**
@@ -312,7 +324,7 @@ export class Presence extends StanzaBase {
   readonly status?: string | null;
   constructor(stanza: XMPPElement, connection: Connection) {
     super(stanza, connection);
-    const { type, show, status } = Presence.parsePresence(stanza).presence;
+    const { type, show, status } = Presence.parseFields(stanza);
     this.type = type;
     this.show = show;
     this.status = status;
@@ -329,34 +341,46 @@ export class Presence extends StanzaBase {
       [key: string]: XMPPElement | string | JID | null | undefined;
     }
   > {
-    let to: JID | string | null = presence.getAttribute("to");
-    let from: JID | string | null = presence.getAttribute("from");
-    to = to ? new JID(to) : null;
-    from = from ? new JID(from) : null;
-    const type = presence.getAttribute("type");
-    // 单次遍历,找到 show/status 后分支短路;其余子节点按唯一键收集
-    let show: PresShow | undefined;
-    let status: string | null | undefined;
+    const toAttr = presence.getAttribute("to");
+    const fromAttr = presence.getAttribute("from");
     const children: Record<string, XMPPElement> = {};
-    for (const [index, child] of Array.from(presence.children).entries()) {
-      if (show === undefined && child.tagName === "show") {
-        show = child.textContent as PresShow;
-      } else if (status === undefined && child.tagName === "status") {
-        status = child.textContent;
-      } else {
-        children[`${child.tagName}-${index}`] = child;
-      }
-    }
+    const { type, show, status } = Presence.parseFields(presence, children);
     return {
       presence: {
         ...children,
-        to,
-        from,
+        to: toAttr ? new JID(toAttr) : null,
+        from: fromAttr ? new JID(fromAttr) : null,
         type,
         show,
         status,
       },
     };
+  }
+
+  /**
+   * 解析 presence 主体字段（不解析 to/from），供构造器与 parsePresence 共用；
+   * 传入 children 时按 `<tagName>-<index>` 收集其余直接子元素（含重复的 show/status）
+   */
+  private static parseFields(
+    presence: XMPPElement,
+    children?: Record<string, XMPPElement>
+  ) {
+    const type = presence.getAttribute("type");
+    // 找到 show/status 后分支短路，其余子节点按需进 children
+    let show: PresShow | undefined;
+    let status: string | null | undefined;
+    let index = 0;
+    for (const child of presence.children) {
+      if (show === undefined && child.tagName === "show") {
+        show = child.textContent as PresShow;
+      } else if (status === undefined && child.tagName === "status") {
+        status = child.textContent;
+      } else if (children) {
+        children[`${child.tagName}-${index}`] = child;
+      }
+      index++;
+    }
+    return { type, show, status };
   }
 
   /**

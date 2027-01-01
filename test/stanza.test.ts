@@ -518,3 +518,47 @@ describe("Presence", () => {
     });
   });
 });
+
+describe("构造器与静态 parse 方法的边界契约", () => {
+  it("to/from 缺失时实例与 parseMessage 各自的默认值不变", () => {
+    const el = buildMessageXml({ body: "hi" });
+    const msg = new Message(el, fakeConnection);
+    expect(msg.from.bare).toBe("juliet@capulet.lit");
+    expect(msg.to).toBeUndefined();
+
+    const parsed = Message.parseMessage(el).message;
+    expect(parsed.from).toBeNull();
+    expect(parsed.to).toBeNull();
+  });
+
+  it("parseMessage 的 tag-index 下标包含已归组元素，实例不挂 tag-index 键", () => {
+    const el = buildMessageXml({ type: "chat", body: "hi" });
+    const x = XMPPElement.createElementNS("some:xep", "x");
+    el.appendChild(x);
+    // <body> 占元素下标 0 但不进 tag-index，<x> 位于下标 1
+    const parsed = Message.parseMessage(el).message;
+    expect(parsed["body-0"]).toBeUndefined();
+    expect(parsed["x-1"]).toBe(x);
+
+    expect(new Message(el, fakeConnection)["x-1"]).toBeUndefined();
+  });
+
+  it("Presence 重复的 show 第一个进 show 字段、第二个进 tag-index，实例只取 show", () => {
+    const el = XMPPElement.createElementNS("jabber:client", "presence");
+    const first = XMPPElement.createElement("show");
+    first.textContent = "away";
+    const second = XMPPElement.createElement("show");
+    second.textContent = "dnd";
+    el.appendChild(first);
+    el.appendChild(second);
+
+    const parsed = Presence.parsePresence(el).presence;
+    expect(parsed.show).toBe("away");
+    expect(parsed["show-1"]).toBe(second);
+
+    const p = new Presence(el, fakeConnection);
+    expect(p.show).toBe("away");
+    expect(p["show-1"]).toBeUndefined();
+    expect(p.from.bare).toBe("juliet@capulet.lit");
+  });
+});
