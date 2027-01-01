@@ -1,9 +1,15 @@
 import { XEP0106 } from "@/plugins/xep0106";
+
+type JIDParts = { local: string; domain: string; resource?: string };
+
 /**
  * jid = [ localpart "@" ] domainpart [ "/" resourcepart ]
  * resourcepart = 1*1023(opaquebyte)
  */
 export class JID {
+  /** 解析部件缓存：FIFO 上限 4096 条，满员按写入顺序批量淘汰最旧 512 条（命中只读，不做 TTL 过期） */
+  private static readonly parseCache = new Map<string, JIDParts>();
+
   /** 线上（转义）形式的 localpart，域 JID（无 localpart）时为空串 */
   readonly local: string;
   readonly domain: string;
@@ -12,7 +18,7 @@ export class JID {
   readonly bare: string;
 
   constructor(jid: string) {
-    const { local, domain, resource } = JID.parse(jid);
+    const { local, domain, resource } = JID.parseParts(jid);
 
     this.local = local;
     this.domain = domain;
@@ -32,13 +38,19 @@ export class JID {
 
   /**
    * 解析 JID 并完成规范化：返回的部件已做大小写折叠、NFC 归一与 XEP-0106 转义，
-   * 可直接用于比较与线上传输。
+   * 可直接用于比较与线上传输。每次调用均返回独立的浅拷贝对象，修改返回值不影响缓存。
    */
-  static parse(jid: string): {
-    local: string;
-    domain: string;
-    resource?: string;
-  } {
+  static parse(jid: string): JIDParts {
+    return { ...JID.parseParts(jid) };
+  }
+
+  /**
+   * 读取解析部件（命中缓存时直接返回缓存内部对象，供构造器与浅拷贝调用，调用方不得修改）。
+   */
+  private static parseParts(jid: string): JIDParts {
+    const cached = JID.parseCache.get(jid);
+    if (cached !== undefined) return cached;
+
     // RFC 7622 §3.1：[ localpart "@" ] domainpart [ "/" resourcepart ]，localpart 可省略
     const jidRegex = /^(?:([^@/]+)@)?([^/@\s]+)(?:\/(.+))?$/;
     const match = jidRegex.exec(jid);
@@ -50,17 +62,30 @@ export class JID {
     const domain = match[2];
     const resource = match[3];
 
-    return {
+    const parsed = {
       // XEP-0106 §4.1 第 4/5 条：发送与比较都使用转义形式
       // RFC 8265 §3.3.3 规定的顺序：Case Mapping → NFC
       local: (XEP0106.detect(local) ? XEP0106.escapeLocal(local) : local)
         .toLowerCase()
         .normalize("NFC"),
       // RFC 7622 §3.2：domainpart 末尾的标签分隔点（"."）须在任何其他规范化步骤之前剥离
-      domain: domain.replace(/\.$/, "").toLowerCase().normalize("NFC"),
+      domain: (domain.endsWith(".") ? domain.slice(0, -1) : domain)
+        .toLowerCase()
+        .normalize("NFC"),
       // resourcepart 按 OpaqueString 处理：归一但保留大小写
       resource: resource?.normalize("NFC"),
     };
+
+    // 解析成功后才写缓存，非法 JID 抛错不触碰缓存
+    if (JID.parseCache.size >= 4096) {
+      let evictCount = 512;
+      for (const key of JID.parseCache.keys()) {
+        JID.parseCache.delete(key);
+        if (--evictCount === 0) break;
+      }
+    }
+    JID.parseCache.set(jid, parsed);
+    return parsed;
   }
 
   /**

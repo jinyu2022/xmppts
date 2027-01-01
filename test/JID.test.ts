@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { JID } from "../lib/JID";
 
 describe("JID 解析", () => {
@@ -191,5 +191,98 @@ describe("JID 的 Unicode NFC 归一（RFC 7622 + RFC 8265）", () => {
 
     expect(jid.resource).toBe("R\u00E9sum\u00E9");
     expect(jid.toString()).toBe("user@example.com/R\u00E9sum\u00E9");
+  });
+});
+
+describe("JID.parse 缓存契约与容量上限", () => {
+  type PartsShape = { local: string; domain: string; resource?: string };
+  const cacheInternals = JID as unknown as {
+    parseCache: Map<string, PartsShape>;
+  };
+
+  beforeEach(() => {
+    cacheInternals.parseCache.clear();
+  });
+
+  it("缓存写入与命中均返回独立浅拷贝与独立实例，外部修改不污染缓存", () => {
+    const key = "CacheOwner" + "@" + "example.com/Phone1";
+    const expected = { local: "cacheowner", domain: "example.com", resource: "Phone1" };
+
+    // 首次解析写入缓存
+    const first = JID.parse(key);
+    const master = cacheInternals.parseCache.get(key)!;
+    expect(master).toStrictEqual(expected);
+    expect(first).not.toBe(master);
+    first.local = "mutated-1";
+    first.resource = "mutated";
+
+    // 缓存命中返回新浅拷贝
+    const second = JID.parse(key);
+    expect(second).toStrictEqual(expected);
+    expect(second).not.toBe(master);
+    expect(second).not.toBe(first);
+
+    const a = new JID(key);
+    const b = new JID(key);
+    expect(a).not.toBe(b);
+    expect(a.full).toBe("cacheowner@example.com/Phone1");
+    expect(b.full).toBe(a.full);
+    expect(cacheInternals.parseCache.get(key)).toBe(master);
+    expect(master).toStrictEqual(expected);
+  });
+
+  it("浅拷贝保留 resource 自有属性键，淘汰后重新解析结果一致", () => {
+    const key = "domain-only.example.org";
+    const expected = { local: "", domain: key, resource: undefined };
+    JID.parse(key);
+    const cachedHit = JID.parse(key);
+    expect(cachedHit).toStrictEqual(expected);
+    expect(Object.keys(cachedHit)).toEqual(["local", "domain", "resource"]);
+
+    // 灌入新键触发淘汰后重新走解析路径
+    for (let i = 0; i < 4200; i++) {
+      JID.parse(`refill-${i}@flush.example/res`);
+    }
+    expect(cacheInternals.parseCache.has(key)).toBe(false);
+    const reparsed = JID.parse(key);
+    expect(reparsed).toStrictEqual(expected);
+    expect(Object.keys(reparsed)).toEqual(["local", "domain", "resource"]);
+    expect(reparsed).not.toBe(cacheInternals.parseCache.get(key));
+  });
+
+  it("主缓存容量有界，满 4096 批量按序淘汰最旧 512 条", () => {
+    for (let i = 0; i < 4096; i++) {
+      JID.parse(`k${i}@evict.example/res`);
+    }
+    expect(cacheInternals.parseCache.size).toBe(4096);
+    expect(cacheInternals.parseCache.has("k0@evict.example/res")).toBe(true);
+
+    // 第 4097 个新键触发一次批量淘汰：移除 k0..k511，剩余 3584 条加新键共 3585 条
+    JID.parse("k4096@evict.example/res");
+    expect(cacheInternals.parseCache.size).toBe(3585);
+    expect(cacheInternals.parseCache.has("k0@evict.example/res")).toBe(false);
+    expect(cacheInternals.parseCache.has("k511@evict.example/res")).toBe(false);
+    expect(cacheInternals.parseCache.has("k512@evict.example/res")).toBe(true);
+    expect(cacheInternals.parseCache.has("k4096@evict.example/res")).toBe(true);
+
+    // 被淘汰的键再次解析可重新入缓存，持续写入下容量始终不超上限
+    expect(JID.parse("k0@evict.example/res")).toStrictEqual({ local: "k0", domain: "evict.example", resource: "res" });
+    expect(cacheInternals.parseCache.has("k0@evict.example/res")).toBe(true);
+    for (let i = 5000; i < 18000; i++) {
+      JID.parse(`k${i}@evict.example/res`);
+    }
+    expect(cacheInternals.parseCache.size).toBeLessThanOrEqual(4096);
+    expect(cacheInternals.parseCache.size).toBeGreaterThan(3000);
+  });
+
+  it("畸形输入抛错且不写入或改动缓存", () => {
+    JID.parse("existing@example.com/res");
+    const sizeBefore = cacheInternals.parseCache.size;
+    for (const bad of ["bad@@example.com", "user@", ""]) {
+      expect(() => JID.parse(bad)).toThrow("无效的 JID 格式");
+      expect(() => new JID(bad)).toThrow("无效的 JID 格式");
+      expect(cacheInternals.parseCache.has(bad)).toBe(false);
+    }
+    expect(cacheInternals.parseCache.size).toBe(sizeBefore);
   });
 });
