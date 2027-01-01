@@ -53,7 +53,8 @@ class XEP0172 extends Nickname implements Plugin {
      * 未设置昵称时返回 undefined；查询失败时抛出错误，失败结果不缓存
      */
     async getSelfNick(): Promise<string | undefined> {
-        this.selfNickPromise ??= this.retrieveNick(this.connection.jid.toString())
+        // 查询自己的 PEP 节点用 bare JID：full JID 会被服务器路由给对应 resource 客户端而非 PEP 服务
+        this.selfNickPromise ??= this.retrieveNick(this.connection.jid.bare)
                 .catch(error => {
                     // 失败不缓存，下次调用会重试；错误原样交给调用方
                     this.selfNickPromise = undefined;

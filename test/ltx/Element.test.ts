@@ -184,6 +184,20 @@ describe('XMPPElement', () => {
       expect(el.toXMLString()).toBe('<x a="src-a"><child c="src-c" d="4"/></x>');
       expect(clone.toXMLString()).toBe('<x a="1" b="clone-b"><child d="4"/></x>');
     });
+
+    it('保留流头命名空间上下文，克隆继承默认命名空间的顶层元素不丢 namespaceURI', () => {
+      const p = new Parser();
+      const trees: XMPPElement[] = [];
+      p.on('tree', (t) => { trees.push(t); });
+      p.write('<stream:stream xmlns="jabber:client" xmlns:stream="http://etherx.jabber.org/streams"><message id="m1"><body>hi</body></message>');
+      const source = trees[0];
+      expect(source.namespaceURI).toBe('jabber:client');
+      expect(source.getAttribute('xmlns')).toBeNull();
+
+      const clone = source.cloneNode(true);
+      expect(clone.namespaceURI).toBe('jabber:client');
+      expect(clone.getElementsByTagName('body')[0].namespaceURI).toBe('jabber:client');
+    });
   });
 
   describe('getAttribute', () => {

@@ -5,6 +5,7 @@ import type { Connection } from "../../../lib/connection";
 import { JID } from "../../../lib/JID";
 import { Message } from "../../../lib/stanza";
 import { XMPPElement } from "../../../lib/ltx/Element";
+import { Parser } from "../../../lib/ltx/Parser";
 import { FakeConnection } from "../../helpers/fake-connection";
 
 /**
@@ -79,6 +80,20 @@ describe("XEP0184 插件入口", () => {
     // §5.4：应答消息本身带正文与 <received/>，不能再被追加 request
     const ack = Message.createMessage(to, "Received");
     ack.appendChild(XEP0184.createReceiptsEl("received", "message1"));
+
+    connection.pipeline.run("send", { stanza: ack });
+    expect(
+      ack.getElementsByTagNameNS(MessageReceipts.NS, "request"),
+    ).toHaveLength(0);
+  });
+
+  it("携带前缀绑定 received 的消息解析后不再追加回执请求", () => {
+    const connection = setup();
+    // connection.send(string) 经 Parser.parse 后 <r:received> 没有字面 xmlns 属性
+    const ack = Parser.parse(
+      `<message xmlns="jabber:client" to="kingrichard@royalty.england.lit/throne">` +
+        `<body>Received</body><r:received xmlns:r="${MessageReceipts.NS}" id="message1"/></message>`,
+    );
 
     connection.pipeline.run("send", { stanza: ack });
     expect(

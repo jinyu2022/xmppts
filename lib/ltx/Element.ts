@@ -532,11 +532,15 @@ export class XMPPElement {
    *
    * 复制标签名与属性；`deep` 为 true 时递归复制子节点，文本节点是字符串，直接共享。
    * 副本不挂载父节点，也不复制 `_prefix` / `_localName` 缓存（由 tagName 重新推导）。
+   * 副本保留 `_nsScope` 引用（仅流内顶层元素非空，指向流头命名空间上下文）；
+   * 嵌套元素脱离原父链单独克隆时，仍无法继承祖先元素上的 `xmlns` 命名空间。
    * @param deep 是否递归复制子树
    * @returns 新的元素；副本不挂载到父节点
    */
   public cloneNode(deep = false): XMPPElement {
     const clone = new XMPPElement(this.tagName);
+    // 保留流头命名空间上下文，避免继承默认命名空间的顶层元素克隆后丢失 namespaceURI
+    clone._nsScope = this._nsScope;
     // 源与副本共享同一属性表，任一方首次写/删属性时经 _ensureAttrs 复制分离
     clone._attrs = this._attrs;
     this._ownsAttrs = false;

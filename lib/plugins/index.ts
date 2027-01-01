@@ -25,6 +25,7 @@ export const pluginLoaders = {
   XEP0359: () => import("./xep0359").then((mod) => mod.default),
   XEP0363: () => import("./xep0363").then((mod) => mod.default),
   XEP0368: () => import("./xep0368").then((mod) => mod.default),
+  XEP0372: () => import("./xep0372").then((mod) => mod.default),
   XEP0380: () => import("./xep0380").then((mod) => mod.default),
   XEP0402: () => import("./xep0402").then((mod) => mod.default),
   XEP0410: () => import("./xep0410").then((mod) => mod.default),

@@ -34,6 +34,20 @@ describe("XEP0372 插件入口", () => {
     expect(XEP0372.dependencies).toEqual(["XEP0030"]);
   });
 
+  it("可按名称 registerPlugin(\"XEP0372\") 装配并自动加载依赖 XEP0030", async () => {
+    const connection = new Connection("juliet@capulet.lit/laptop", "secret");
+    connection.registerPlugin("XEP0372");
+    const lifecycle = connection as unknown as {
+      instantiatePlugins(): Promise<void>;
+      initPlugins(): void;
+    };
+    await lifecycle.instantiatePlugins();
+    lifecycle.initPlugins();
+
+    expect(connection.XEP0372).toBeInstanceOf(XEP0372);
+    expect(connection.XEP0030?.features.has(Reference.NS)).toBe(true);
+  });
+
   it("init 宣告特性与转换器，不注册专用事件", () => {
     const { connection } = setup();
 

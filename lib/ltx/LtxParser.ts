@@ -157,7 +157,12 @@ export class LtxParser extends Emitter<LtxParserEvents> {
           if (endcomment !== -1) {
             pos = endcomment + 2; // 指向 '>' 字符
           } else {
-            // 块内无注释结束符：结束本块扫描，注释内容本就丢弃，继续逐字符推进只会反复重扫块尾
+            // 块内无注释结束符：块尾的 '-' 可能是跨块 '-->' 的前缀，保留末尾至多两个 '-' 下次重扫
+            const tail = currentData.endsWith("--") ? "--" : currentData.endsWith("-") ? "-" : "";
+            if (tail) {
+              this.remainder = tail;
+              this.parseRemainder = true;
+            }
             break scan;
           }
           break;

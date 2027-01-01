@@ -58,8 +58,8 @@ export default class XEP0184 extends MessageReceipts implements Plugin {
               hasBody = true;
             } else if (
               child.localName === "received" &&
-              // 本端构造的元素由 createElementNS 写入 xmlns 属性，按属性筛选即可限定命名空间
-              child.getAttribute("xmlns") === MessageReceipts.NS
+              // 兼容本端 createElementNS 构造与用户字符串解析（前缀绑定无 xmlns 属性）的元素
+              child.namespaceURI === MessageReceipts.NS
             ) {
               hasReceived = true;
             }

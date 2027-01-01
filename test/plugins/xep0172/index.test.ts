@@ -129,11 +129,13 @@ describe("XEP0172 插件入口", () => {
     );
   });
 
-  it("getSelfNick 缓存结果且失败时 resolve undefined", async () => {
+  it("getSelfNick 以 bare JID 查询并缓存结果，失败时抛错且不缓存", async () => {
     const { connection, plugin } = setup();
     let calls = 0;
-    connection.sendAsync = () => {
+    const sentTo: Array<string | null> = [];
+    connection.sendAsync = (stanza) => {
       calls += 1;
+      sentTo.push(stanza.getAttribute("to"));
       // 规范 Example 5：PEP 节点上的更新昵称
       return Promise.resolve(
         Parser.parse(`<iq type="result"><nick xmlns="${XEP0172.NS}">CallMeIshmael</nick></iq>`),
@@ -143,11 +145,22 @@ describe("XEP0172 插件入口", () => {
     await expect(plugin.getSelfNick()).resolves.toBe("CallMeIshmael");
     await expect(plugin.getSelfNick()).resolves.toBe("CallMeIshmael");
     expect(calls).toBe(1);
+    // FakeConnection.jid 为 juliet@capulet.lit/balcony，查询自身 PEP 节点须用 bare JID
+    expect(sentTo).toEqual(["juliet@capulet.lit"]);
 
-    connection.sendAsync = () => {
-      throw new Error("断线");
+    const failingConnection = new FakeConnection();
+    let failCalls = 0;
+    failingConnection.sendAsync = () => {
+      failCalls += 1;
+      if (failCalls === 1) return Promise.reject(new Error("断线"));
+      return Promise.resolve(
+        Parser.parse(`<iq type="result"><nick xmlns="${XEP0172.NS}">CallMeIshmael</nick></iq>`),
+      );
     };
-    const failing = new XEP0172(new FakeConnection() as unknown as Connection);
-    await expect(failing.getSelfNick()).resolves.toBeUndefined();
+    const failing = new XEP0172(failingConnection as unknown as Connection);
+    await expect(failing.getSelfNick()).rejects.toThrow("断线");
+    // 失败结果不缓存：再次调用重新发起请求并返回结果
+    await expect(failing.getSelfNick()).resolves.toBe("CallMeIshmael");
+    expect(failCalls).toBe(2);
   });
 });

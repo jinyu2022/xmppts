@@ -111,6 +111,19 @@ describe("RSM", () => {
             expect(RSM.parseSetEl(xml).rsm.last).toBe("09af3-cc343-b409f");
         });
 
+        it("传入继承命名空间、自身不带 xmlns 的 set 元素时按 namespaceURI 识别", () => {
+            const xml = Parser.parse(`
+                <wrapper xmlns="http://jabber.org/protocol/rsm">
+                  <set>
+                    <last>09af3-cc343-b409f</last>
+                  </set>
+                </wrapper>
+            `);
+            const set = xml.children[0];
+            expect(set.getAttribute("xmlns")).toBeNull();
+            expect(RSM.parseSetEl(set).rsm.last).toBe("09af3-cc343-b409f");
+        });
+
         it.each(["", "abc", "-5", "1.5"])(
             "§2.2：count 为 %j 时省略该字段",
             (content) => {

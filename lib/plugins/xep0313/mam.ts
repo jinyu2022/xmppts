@@ -174,7 +174,7 @@ export class Mam {
         };
     } {
         const result =
-            el.getAttribute("xmlns") === Mam.NS
+            el.namespaceURI === Mam.NS
                 ? el
                 : el.querySelector(`:scope > result[xmlns="${Mam.NS}"]`);
         if (!result) throw new Error(`未找到 result 元素: ${el.toXMLString()}`);
@@ -210,7 +210,7 @@ export class Mam {
      */
     static parseFinEl(el: XMPPElement): Record<"fin", MamFin> {
         const fin =
-            el.getAttribute("xmlns") === Mam.NS
+            el.namespaceURI === Mam.NS
                 ? el
                 : el.querySelector(`:scope > fin[xmlns="${Mam.NS}"]`);
         if (!fin) throw new Error(`未找到 fin 元素: ${el.toXMLString()}`);
@@ -231,7 +231,7 @@ export class Mam {
      */
     static parseMetadataEl(el: XMPPElement): Record<"metadata", MamMetadata> {
         const metadata =
-            el.getAttribute("xmlns") === Mam.NS
+            el.namespaceURI === Mam.NS
                 ? el
                 : el.querySelector(`:scope > metadata[xmlns="${Mam.NS}"]`);
         if (!metadata)

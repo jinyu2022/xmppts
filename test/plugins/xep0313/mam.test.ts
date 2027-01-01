@@ -183,6 +183,19 @@ describe("Mam", () => {
             expect(parsed.stamp).toBeUndefined();
         });
 
+        it("传入继承 MAM 命名空间、自身不带 xmlns 的 result 元素时正常解析", () => {
+            const wrapper = Parser.parse(`
+                <wrapper xmlns="urn:xmpp:mam:2">
+                  <result queryid="q1" id="r1"/>
+                </wrapper>
+            `);
+            const resultEl = wrapper.children[0];
+            expect(resultEl.getAttribute("xmlns")).toBeNull();
+            const { result } = Mam.parseResultEl(resultEl);
+            expect(result.id).toBe("r1");
+            expect(result.queryid).toBe("q1");
+        });
+
         it("未找到 result 时抛错", () => {
             const el = XMPPElement.createElement("message");
             expect(() => Mam.parseResultEl(el)).toThrow("未找到 result 元素");
@@ -227,6 +240,17 @@ describe("Mam", () => {
             expect(Mam.parseFinEl(el).fin.stable).toBe(false);
         });
 
+        it("传入继承 MAM 命名空间、自身不带 xmlns 的 fin 元素时正常解析", () => {
+            const wrapper = Parser.parse(`
+                <wrapper xmlns="urn:xmpp:mam:2">
+                  <fin complete="true"/>
+                </wrapper>
+            `);
+            const finEl = wrapper.children[0];
+            expect(finEl.getAttribute("xmlns")).toBeNull();
+            expect(Mam.parseFinEl(finEl).fin.complete).toBe(true);
+        });
+
         it("未找到 fin 时抛错", () => {
             const el = XMPPElement.createElement("iq");
             expect(() => Mam.parseFinEl(el)).toThrow("未找到 fin 元素");
@@ -257,6 +281,20 @@ describe("Mam", () => {
         it("§5：空归档的 metadata 为空元素", () => {
             const el = Parser.parse(`<metadata xmlns="urn:xmpp:mam:2"/>`);
             expect(Mam.parseMetadataEl(el).metadata).toEqual({
+                start: undefined,
+                end: undefined,
+            });
+        });
+
+        it("传入继承 MAM 命名空间、自身不带 xmlns 的 metadata 元素时正常解析", () => {
+            const wrapper = Parser.parse(`
+                <wrapper xmlns="urn:xmpp:mam:2">
+                  <metadata/>
+                </wrapper>
+            `);
+            const metadataEl = wrapper.children[0];
+            expect(metadataEl.getAttribute("xmlns")).toBeNull();
+            expect(Mam.parseMetadataEl(metadataEl).metadata).toEqual({
                 start: undefined,
                 end: undefined,
             });

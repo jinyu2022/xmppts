@@ -75,7 +75,7 @@ export class RSM {
      */
     static parseSetEl(el: XMPPElement): Record<"rsm", RsmResult> {
         const set =
-            el.getAttribute("xmlns") === RSM.NS
+            el.namespaceURI === RSM.NS
                 ? el
                 : el.querySelector(`:scope > set[xmlns="${RSM.NS}"]`);
         if (!set) throw new Error(`未找到 set 元素: ${el.toXMLString()}`);

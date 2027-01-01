@@ -180,6 +180,29 @@ describe("LtxParser", () => {
     ]);
   });
 
+  it("注释跨 chunk 且块尾带单个或两个 '-' 时不吞掉后续内容", () => {
+    const xml = `<stream:stream xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams'><!-- storage note - draft --><a/><b/></stream:stream>`;
+    const expected: Event[] = [
+      {
+        type: "start",
+        tag: "stream:stream",
+        attrs: {
+          xmlns: "jabber:client",
+          "xmlns:stream": "http://etherx.jabber.org/streams",
+        },
+      },
+      { type: "start", tag: "a", attrs: {} },
+      { type: "end", tag: "a", selfClosing: true },
+      { type: "start", tag: "b", attrs: {} },
+      { type: "end", tag: "b", selfClosing: true },
+      { type: "end", tag: "stream:stream", selfClosing: false },
+    ];
+    // chunkSize 即首块长度：遍历 1..len-1 覆盖所有单切点（含块尾恰为 '-' 或 '--'）及逐字符切分
+    for (let chunkSize = 1; chunkSize < xml.length; chunkSize++) {
+      expect(collect(xml, chunkSize), `chunkSize=${chunkSize}`).toEqual(expected);
+    }
+  });
+
   it("XML 声明的 ?> 跨 chunk 分片时可识别，后续元素正常解析", () => {
     const xml = `<?xml version='1.0'?><stream:stream xmlns:stream='http://etherx.jabber.org/streams'><a/></stream:stream>`;
     const expected: Event[] = [
