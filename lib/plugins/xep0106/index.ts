@@ -52,9 +52,11 @@ export class XEP0106 {
      * @param local 待判断的 localpart
      */
     static detect(local: string): boolean {
-        return XEP0106.HAS_PLAIN_CHAR.test(
-            local.replace(XEP0106.ESCAPED_SEQS, ""),
-        );
+        // 不含反斜杠时不可能含转义序列，省去一次 replace 字符串分配
+        const plain = local.includes("\\")
+            ? local.replace(XEP0106.ESCAPED_SEQS, "")
+            : local;
+        return XEP0106.HAS_PLAIN_CHAR.test(plain);
     }
 
     /**
