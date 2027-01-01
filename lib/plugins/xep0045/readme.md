@@ -81,8 +81,8 @@ interface MUCUser {
 | `createGetReservedNickIq(room)` | 查询预留昵称（§7.12） |
 | `createRequestVoiceMsg(room)` | 构造发言权请求 message（§7.13） |
 | `createSetSubjectMsg(room, subject)` | 构造主题 message（§8.1） |
-| `createSetAffiliationIq(room, jid, aff, reason?)` | 构造身份变更 IQ（§9） |
-| `createSetRoleIq(room, nick, role, reason?)` | 构造角色变更 IQ（§8）；`nick` 传 JID 时取其中的 resource |
+| `createSetAffiliationIq(room, jid, aff, reason?)` | 构造身份变更 IQ（§9）；`to` 与 `item@jid` 均取 bare JID |
+| `createSetRoleIq(room, nick, role, reason?)` | 构造角色变更 IQ（§8）；`to` 取 `room` 的 bare JID，`nick` 传 JID 时取其中的 resource |
 | `createGetRoomConfigIq(room)` / `createSetRoomConfigIq(room, form)` | 房间配置 IQ（§10） |
 | `parsePresUser(xEl)` | 解析 `muc#user`（插件注册后自动调用）；命名空间不符抛 `Error` |
 
@@ -143,13 +143,15 @@ interface Message {
 | `requestVoice(room)` | 请求发言权（§7.13） |
 | `setSubject(room, subject)` | 设置主题（§8.1） |
 | `kick(room, nick, reason?)` | 踢出用户（需 moderator+） |
-| `ban(room, jid, reason?)` | 封禁用户（需 admin+） |
+| `ban(room, jid, reason?)` | 封禁用户（需 admin+ 且本端已加入房间） |
+| `setRole(room, nick, role, reason?)` | 设置住户角色（§8.3–§8.5、§9.6–§9.8，需本端已加入房间）；`nick` 传 JID 时取 resource；`role` 传 `"none"` 即踢出 |
+| `setAffiliation(room, jid, aff, reason?)` | 按 bare JID 设置归属（§9、§10，服务端按请求方 `from` 的 bare JID 是否在 admin/owner 名录鉴权，不检查本端是否已加入房间，与 `ban` 不同）；仅设置归属，不支持指定保留昵称（`item@nick`） |
 | `getRoomConfig(room)` | 获取房间配置 DataForm |
 | `setRoomConfig(room, form)` | 修改房间配置（需 owner） |
 | `createPrivateRoom(room, roomName)` | 创建成员制 + 审核的私有房间 |
 | `createPublicRoom(room, roomName)` | 创建公开房间 |
 
-除 `join()` 外，各方法都要求已加入对应房间（多数经内部 `isJoined` 判断，未加入时由各方法自行拒绝；`leave()` 自检、`create*Room()` 经 `getRoomConfig` 间接校验）。
+除 `join()` 与 `setAffiliation()` 外，各方法都要求已加入对应房间（多数经内部 `isJoined` 判断，未加入时由各方法自行拒绝；`leave()` 自检、`create*Room()` 经 `getRoomConfig` 间接校验；`setAffiliation()` 属跨会话归属名录管理，由服务端按 admin/owner 名录鉴权，不做 `isJoined` 检查）。
 
 ## 使用示例
 

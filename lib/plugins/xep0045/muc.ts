@@ -2,7 +2,7 @@ import { JID } from "../../JID";
 import { XMPPElement } from "../../ltx/Element";
 import { Form, type DataForm } from "../xep0004/form";
 import { Disco } from "../xep0030/disco";
-import type { MUCItem, MUCUserPres } from "./typing";
+import type { MUCAffiliation, MUCItem, MUCRole, MUCUserPres } from "./typing";
 import logger from "@/log";
 
 const log = logger.getLogger("MUC");
@@ -226,17 +226,18 @@ export class MUC {
   static createSetAffiliationIq(
     room: string | JID,
     jid: string | JID,
-    affiliation: "none" | "outcast" | "member" | "admin" | "owner",
+    affiliation: MUCAffiliation,
     reason?: string
   ) {
-    if (typeof room !== "string") room = room.toString();
-    if (typeof jid !== "string") jid = jid.toString();
+    // §17.4：IQ to 取房间 bare JID，归属变更 item@jid 取用户 bare JID
+    const to = (typeof room === "string" ? new JID(room) : room).bare;
+    const targetJid = (typeof jid === "string" ? new JID(jid) : jid).bare;
 
-    const iq = XMPPElement.createElement("iq", { to: room, type: "set" });
+    const iq = XMPPElement.createElement("iq", { to, type: "set" });
 
     const query = XMPPElement.createElementNS(MUC.NS.ADMIN, "query");
     const item = XMPPElement.createElement("item", {
-      jid,
+      jid: targetJid,
       affiliation,
     });
 
@@ -253,22 +254,23 @@ export class MUC {
 
   /**
    * 构造角色变更 IQ（§8）
+   * @param room 房间 JID，统一取 bare JID 作为 IQ 的 to
    * @param nick 住户昵称；传 JID 时取其 resource（§8.2 的 item@nick 是 occupant 昵称）
    */
   static createSetRoleIq(
     room: string | JID,
     nick: string | JID,
-    role: "none" | "visitor" | "participant" | "moderator",
+    role: MUCRole,
     reason?: string
   ) {
-    if (typeof room !== "string") room = room.toString();
+    const to = (typeof room === "string" ? new JID(room) : room).bare;
     if (typeof nick !== "string") {
       if (!nick.resource) {
         throw new Error("必须为包含昵称的完整 occupant JID");
       }
       nick = nick.resource;
     }
-    const iq = XMPPElement.createElement("iq", { to: room, type: "set" });
+    const iq = XMPPElement.createElement("iq", { to, type: "set" });
 
     const query = XMPPElement.createElementNS(MUC.NS.ADMIN, "query");
     const item = XMPPElement.createElement("item", { nick, role });

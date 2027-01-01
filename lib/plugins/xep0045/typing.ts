@@ -38,8 +38,8 @@ interface MUCDecline {
     reason?: string;
 }
 
-type MUCAffiliation = "none" | "outcast" | "member" | "admin" | "owner";
-type MUCRole = "none" | "visitor" | "participant" | "moderator";
+export type MUCAffiliation = "none" | "outcast" | "member" | "admin" | "owner";
+export type MUCRole = "none" | "visitor" | "participant" | "moderator";
 
 export interface MUCItem {
     jid?: string;

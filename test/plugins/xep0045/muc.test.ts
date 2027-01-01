@@ -182,6 +182,18 @@ describe("MUC", () => {
       expect(item.getAttribute("affiliation")).toBe("outcast");
       expect(item.getElementsByTagName("reason")[0].textContent).toBe("Treason");
     });
+
+    it("item@jid 统一取 bare JID，to 取房间 bare JID（§17.4）", () => {
+      for (const jid of ["hag66@shakespeare.lit/pda", new JID("hag66@shakespeare.lit/pda")]) {
+        const iq = MUC.createSetAffiliationIq(`${ROOM}/ignored`, jid, "member");
+        expect(iq.getAttribute("to")).toBe(ROOM);
+        const item = iq
+          .getElementsByTagNameNS(MUC.NS.ADMIN, "query")[0]
+          .getElementsByTagName("item")[0];
+        expect(item.getAttribute("jid")).toBe("hag66@shakespeare.lit");
+        expect(item.getAttribute("role")).toBeNull();
+      }
+    });
   });
 
   describe("createSetRoleIq", () => {
@@ -192,6 +204,11 @@ describe("MUC", () => {
         .getElementsByTagName("item")[0];
       expect(item.getAttribute("nick")).toBe(NICK);
       expect(item.getAttribute("role")).toBe("moderator");
+    });
+
+    it("to 统一取房间 bare JID（§6.6、§17.4）", () => {
+      const iq = MUC.createSetRoleIq(`${ROOM}/ignored`, NICK, "moderator");
+      expect(iq.getAttribute("to")).toBe(ROOM);
     });
 
     it("Example 89：生成带原因的 kick（role=none）IQ", () => {

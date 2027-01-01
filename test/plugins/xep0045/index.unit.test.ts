@@ -6,6 +6,7 @@ import { Connection } from "../../../lib/connection";
 import { Parser } from "../../../lib/ltx/Parser";
 import { Presence } from "../../../lib/stanza";
 import { XMPPError } from "../../../lib/errors";
+import { JID } from "../../../lib/JID";
 import { FakeConnection } from "../../helpers/fake-connection";
 
 const ROOM = "coven@chat.shakespeare.lit";
@@ -559,6 +560,82 @@ describe("XEP0045 插件入口", () => {
       await expect(plugin.ban(ROOM, "romeo@montague.lit")).rejects.toBeInstanceOf(
         XMPPError,
       );
+    });
+
+    it("setRole：未加入拒绝，发送只含 nick/role/reason 的 IQ（§8.4 Example 99、§9.6 Example 137）", async () => {
+      const { connection, plugin } = setup();
+
+      await expect(plugin.setRole(ROOM, "thirdwitch", "moderator")).rejects.toThrow(
+        `未加入房间${ROOM}`,
+      );
+      expect(connection.sentAsync).toHaveLength(0);
+
+      joinedRoom(plugin);
+      await expect(plugin.setRole(ROOM, new JID(ROOM), "moderator")).rejects.toThrow(
+        "必须为包含昵称的完整 occupant JID",
+      );
+      expect(connection.sentAsync).toHaveLength(0);
+
+      connection.sendAsyncResult = Parser.parse(`<iq type="result"/>`);
+      await expect(
+        plugin.setRole(new JID(`${ROOM}/ignored`), new JID(`${ROOM}/thirdwitch`), "moderator"),
+      ).resolves.toBeUndefined();
+
+      const iq = connection.sentAsync[0];
+      expect(iq.getAttribute("to")).toBe(ROOM);
+      expect(iq.getAttribute("type")).toBe("set");
+      const item = iq.getElementsByTagNameNS(MUC.NS.ADMIN, "item")[0];
+      expect(item.getAttribute("nick")).toBe("thirdwitch");
+      expect(item.getAttribute("role")).toBe("moderator");
+      // §17.4：角色变更不携带 jid 与 affiliation
+      expect(item.getAttribute("jid")).toBeNull();
+      expect(item.getAttribute("affiliation")).toBeNull();
+
+      await expect(
+        plugin.setRole(ROOM, "thirdwitch", "visitor", "Not so worthy after all!"),
+      ).resolves.toBeUndefined();
+      const reasonItem = connection.sentAsync[1].getElementsByTagNameNS(MUC.NS.ADMIN, "item")[0];
+      expect(reasonItem.getAttribute("role")).toBe("visitor");
+      expect(reasonItem.getElementsByTagName("reason")[0].textContent).toBe(
+        "Not so worthy after all!",
+      );
+
+      connection.sendAsyncResult = Parser.parse(`<iq type="error"/>`);
+      await expect(plugin.setRole(ROOM, "thirdwitch", "participant")).rejects.toBeInstanceOf(
+        XMPPError,
+      );
+    });
+
+    it("setAffiliation：未加入也可发送，item@jid 取 bare 且不携带 role（§9.3、§10.6、§17.4）", async () => {
+      const { connection, plugin } = setup();
+      connection.sendAsyncResult = Parser.parse(`<iq type="result"/>`);
+
+      // 规范未把请求方在房内列为前提，本地不做 isJoined 拦截（§9、§10）
+      await expect(
+        plugin.setAffiliation(new JID(`${ROOM}/ignored`), "hag66@shakespeare.lit/pda", "member"),
+      ).resolves.toBeUndefined();
+
+      const iq = connection.sentAsync[0];
+      expect(iq.getAttribute("to")).toBe(ROOM);
+      expect(iq.getAttribute("type")).toBe("set");
+      const item = iq.getElementsByTagNameNS(MUC.NS.ADMIN, "item")[0];
+      expect(item.getAttribute("jid")).toBe("hag66@shakespeare.lit");
+      expect(item.getAttribute("affiliation")).toBe("member");
+      expect(item.getAttribute("role")).toBeNull();
+      expect(item.getAttribute("nick")).toBeNull();
+
+      await expect(
+        plugin.setAffiliation(ROOM, new JID("wiccarocks@shakespeare.lit/laptop"), "admin", "welcome"),
+      ).resolves.toBeUndefined();
+      const adminItem = connection.sentAsync[1].getElementsByTagNameNS(MUC.NS.ADMIN, "item")[0];
+      expect(adminItem.getAttribute("jid")).toBe("wiccarocks@shakespeare.lit");
+      expect(adminItem.getAttribute("affiliation")).toBe("admin");
+      expect(adminItem.getElementsByTagName("reason")[0].textContent).toBe("welcome");
+
+      connection.sendAsyncResult = Parser.parse(`<iq type="error"/>`);
+      await expect(
+        plugin.setAffiliation(ROOM, "hag66@shakespeare.lit", "none"),
+      ).rejects.toBeInstanceOf(XMPPError);
     });
 
     it("getRoomConfig：解析表单，error 抛错", async () => {

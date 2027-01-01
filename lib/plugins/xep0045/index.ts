@@ -6,7 +6,7 @@ import { XMPPError } from "@/errors";
 import { XEP0004 } from "../xep0004";
 import { JID } from "@/JID";
 import type { DataForm } from "../xep0004/form";
-import type { MUCUserPres, MUCUser, MUCItem } from "./typing";
+import type { MUCAffiliation, MUCRole, MUCUserPres, MUCUser, MUCItem } from "./typing";
 import logger from "@/log";
 const log = logger.getLogger("XEP0045");
 /**
@@ -495,9 +495,7 @@ export class XEP0045 extends MUC implements Plugin {
     async ban(room: string | JID, jid: string | JID, reason?: string) {
         const roomJid = typeof room === "string" ? new JID(room) : room;
         if (!this.isJoined(roomJid)) throw new Error(`未加入房间${roomJid.bare}`);
-        // §9.1：归属基于 bare JID 操作
-        const target = typeof jid === "string" ? new JID(jid).bare : jid.bare;
-        const iq = XEP0045.createSetAffiliationIq(room, target, "outcast", reason);
+        const iq = XEP0045.createSetAffiliationIq(room, jid, "outcast", reason);
         const res = await this.connection.sendAsync(iq);
         if (res.getAttribute("type") === "error") {
             throw new XMPPError(res, "禁言失败");
@@ -505,6 +503,59 @@ export class XEP0045 extends MUC implements Plugin {
             log.debug("禁言成功");
         }
 
+    }
+
+    /**
+     * 设置住户角色（§8.3–§8.5 发言权、§9.6–§9.8 主持人）
+     * @param room 房间 JID（只取 bare）
+     * @param nick 住户昵称；传 JID 时取其 resource
+     * @param role 目标角色（"none" 即踢出住户，等价于 kick）
+     * @param reason 可选原因
+     * @throws 未加入该房间、或 nick 的 JID 缺少 resource 时 reject Error；服务端返回 error IQ 时 reject XMPPError
+     */
+    async setRole(
+        room: string | JID,
+        nick: string | JID,
+        role: MUCRole,
+        reason?: string
+    ): Promise<void> {
+        const roomJid = typeof room === "string" ? new JID(room) : room;
+        if (!this.isJoined(roomJid)) throw new Error(`未加入房间${roomJid.bare}`);
+        // §17.4：角色变更 item 只带 nick 与 role，由服务端校验 moderator/admin 权限
+        const iq = XEP0045.createSetRoleIq(roomJid, nick, role, reason);
+        const res = await this.connection.sendAsync(iq);
+        if (res.getAttribute("type") === "error") {
+            throw new XMPPError(res, "设置角色失败");
+        } else if (res.getAttribute("type") === "result") {
+            log.debug("设置角色成功");
+        }
+    }
+
+    /**
+     * 设置用户归属（§9.1–§9.5、§10.3–§10.8）
+     * 归属按 bare JID 跨会话持久维护（§5.2），不像角色依赖房内 occupant 身份（§5.1）；
+     * 本方法作为归属名录管理接口不做 isJoined 检查，由服务端按 admin/owner 名录鉴权（§9、§10）。
+     * @param room 房间 JID（只取 bare）
+     * @param jid 用户 JID，统一取 bare JID
+     * @param affiliation 目标归属
+     * @param reason 可选原因
+     * @throws 服务端返回 error IQ 时 reject XMPPError
+     */
+    async setAffiliation(
+        room: string | JID,
+        jid: string | JID,
+        affiliation: MUCAffiliation,
+        reason?: string
+    ): Promise<void> {
+        const roomJid = typeof room === "string" ? new JID(room) : room;
+        // §17.4：归属变更 item 只带 bare jid 与 affiliation
+        const iq = XEP0045.createSetAffiliationIq(roomJid, jid, affiliation, reason);
+        const res = await this.connection.sendAsync(iq);
+        if (res.getAttribute("type") === "error") {
+            throw new XMPPError(res, "设置归属失败");
+        } else if (res.getAttribute("type") === "result") {
+            log.debug("设置归属成功");
+        }
     }
 
     async getRoomConfig(room: string | JID) {
