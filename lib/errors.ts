@@ -99,7 +99,7 @@ export class XMPPError extends Error {
   declare readonly condition: StanzaError["condition"];
   declare readonly text: StanzaError["text"];
   // readonly xmlElement: Element;
-  /** 标签名，message、persence、iq */
+  /** 标签名，message、presence、iq */
   readonly tagName: string;
   readonly xmlString: string;
   readonly to: string | null;
@@ -122,7 +122,7 @@ export class XMPPError extends Error {
       if (child.namespaceURI !== XMPPError.NS) {
         // 不是stanza error命名空间下的元素
         continue;
-      };
+      }
       Object.assign(this, XMPPError.parseErrorChildEl(child));
     }
   }

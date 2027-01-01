@@ -83,8 +83,8 @@ export class XEP0313 extends Mam implements Plugin {
     /**
      * 查询归档，按服务器推送顺序逐条产出结果
      *
-     * 查询在首次 `next()` 时发出，拿到迭代器后应立即消费。中途 `break` 后不再
-     * 产出新结果，但服务器会继续推送到 fin，监听器到那时才摘除。
+     * 查询在首次 `next()` 时发出，拿到迭代器后应立即消费。中途 `break` 时生成器的
+     * finally 会立即摘除监听器，不再消费后续推送的结果或 fin。
      * @param archive 归档地址：账户归档传自身 bare JID，MUC 归档传房间 bare JID
      * @param options 查询条件
      * @returns 异步迭代器；fin 到达后结束，查询失败时抛出原因

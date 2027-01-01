@@ -236,7 +236,7 @@ describe("Form", () => {
       const data = Form.parseFormEl(Parser.parse(EXAMPLE_8)).form;
       const el = Form.createFormEl(data);
       const names = Array.from(el.children).map((c) => c.localName);
-      // §10 schema 顺序：title, field*, reported, item*
+      // §10 schema 顺序：instructions, title, field*, reported?, item*
       expect(names).toEqual(["title", "reported", "item", "item"]);
       expect(Form.parseFormEl(el).form).toEqual(data);
     });
