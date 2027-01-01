@@ -2,10 +2,12 @@ import type { XMPPElement } from "./Element.js";
 
 /**
  * 只读元素集合（DOM 风味，不是 WHATWG DOM 的 `NodeList` / `HTMLCollection` 实现）。
+ * 只读约束仅在类型层生效；运行时是原生数组快照，修改快照不影响原元素树。
  *
  * 运行时是原生数组快照（非 live），因此保留 `Array.from`、下标、迭代的快速路径。
  * 支持数字下标、`length`、`item()`、迭代与 `forEach`；不含 HTML 文档模型专有的
- * `namedItem()`（XMPP 的 `id` 属性没有该语义）。
+ * `namedItem()`（XMPP 的 `id` 属性没有该语义）。类型上不暴露 `ReadonlyArray` 的
+ * `map`/`filter`/`slice` 等数组方法，需要时请自行 `Array.from`。
  *
  * 局限性：
  * - `instanceof` 由 `Symbol.hasInstance` 按 `Symbol.toStringTag` 判断，不是真实原型关系；
@@ -23,14 +25,14 @@ export class XMPPElementCollection<T extends XMPPElement = XMPPElement>
 
   declare readonly length: number;
 
-  declare item: (index: number) => T | null;
+  declare readonly item: (index: number) => T | null;
 
-  declare forEach: (
+  declare readonly forEach: (
     callback: (item: T, index: number, list: readonly T[]) => void,
     thisArg?: unknown,
   ) => void;
 
-  declare [Symbol.iterator]: () => IterableIterator<T>;
+  declare readonly [Symbol.iterator]: () => IterableIterator<T>;
 
   constructor(elements: T[]) {
     // 返回原生数组而非 this，才能保留 Array.from、迭代与下标的快速路径

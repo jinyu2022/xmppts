@@ -137,7 +137,7 @@ export class XMPPElement {
    */
   public static createElement(
     tagName: string,
-    attrs?: Record<string, string | number>,
+    attrs?: Readonly<Record<string, string | number | null | undefined>>,
   ): XMPPElement {
     return XMPPElement._applyAttrs(new XMPPElement(tagName), attrs);
   }
@@ -145,7 +145,7 @@ export class XMPPElement {
   public static createElementNS(
     namespaceURI: string | null,
     qualifiedName: string,
-    attrs?: Record<string, string | number>,
+    attrs?: Readonly<Record<string, string | number | null | undefined>>,
   ): XMPPElement {
     return XMPPElement._applyAttrs(
       new XMPPElement(undefined, namespaceURI, qualifiedName),
@@ -178,7 +178,7 @@ export class XMPPElement {
   /** 将属性表写入元素（值为 null/undefined 时跳过；没有任何写入时不建表） */
   private static _applyAttrs(
     el: XMPPElement,
-    attrs?: Record<string, string | number>,
+    attrs?: Readonly<Record<string, string | number | null | undefined>>,
   ): XMPPElement {
     if (attrs) {
       let target: Record<string, string> | null = null;

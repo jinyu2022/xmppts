@@ -66,7 +66,7 @@ export class LtxParser extends Emitter<LtxParserEvents> {
   private attrQuoteChar: string | undefined;
   private recordStart: number | undefined = 0;
   private attrName: string | undefined;
-  /** Buffer 输入用的流式解码器：跨 chunk 保留不完整的 UTF-8 字节序列 */
+  /** 二进制输入用的流式解码器：跨 chunk 保留不完整的 UTF-8 字节序列 */
   private readonly decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   /** 已调用 end()：此后写入属调用方错误 */
   private ended: boolean = false;
@@ -97,12 +97,12 @@ export class LtxParser extends Emitter<LtxParserEvents> {
   /**
    * 向底层解析器写入数据（流式解析）。
    */
-  public write(data: string | Buffer): void {
+  public write(data: string | Uint8Array): void {
     if (this.ended) {
       throw new Error("Cannot write after end().");
     }
-    // Buffer 按 XMPP 强制的 UTF-8 流式解码（RFC 6120 §11.6）：跨 chunk 的不完整序列由解码器保留；
-    // ignoreBOM 使 U+FEFF 按规范作为零宽不换行空格保留，与 Buffer.toString/setEncoding("utf8") 一致
+    // 二进制输入按 XMPP 强制的 UTF-8 流式解码（RFC 6120 §11.6）：跨 chunk 的不完整序列由解码器保留；
+    // ignoreBOM 使 U+FEFF 按规范作为零宽不换行空格保留，与 Node Buffer 的 utf8 流式解码一致
     let pos = 0;
     let currentData =
       typeof data === "string"
@@ -364,7 +364,7 @@ export class LtxParser extends Emitter<LtxParserEvents> {
   /**
    * 结束输入：可选地写入剩余数据，冲掉解码器残留字节，发出尾部文本并禁止后续 write。
    */
-  public end(data?: string | Buffer): void {
+  public end(data?: string | Uint8Array): void {
     // 可选地在结束时写入剩余数据
     if (data) {
       this.write(data);

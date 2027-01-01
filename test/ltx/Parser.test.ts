@@ -165,6 +165,20 @@ describe('Parser (Integration with LtxParser)', () => {
     expect(() => Parser.parse(`${roster}${chatMsg.replace('</message>', '')}`)).toThrow('Incomplete document');
   });
 
+  it('支持 Uint8Array 输入，跨 write/end 的多字节字符可正确解码', () => {
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode('<message><body>中文</body></message>');
+    // 切在「中」的第 1 个字节之后，迫使首字节跨 write 与 end(data)
+    const cut = encoder.encode('<message><body>').length + 1;
+
+    const parser = new Parser();
+    parser.write(bytes.subarray(0, cut));
+    parser.end(bytes.subarray(cut));
+
+    expect(parser.tree?.getElementsByTagName('body')[0]?.textContent).toBe('中文');
+    expect(Parser.parse(bytes).textContent).toBe('中文');
+  });
+
   it('应该正确解析<?xml ...?> 声明', () => {
     return new Promise<void>((resolve) => {
       const xml = "<?xml version='1.0'?><stream:stream xml:lang='en' id='4178f07f-81ab-4e6f-9d60-21f6af6b797a' xmlns='jabber:client' xmlns:stream='http://etherx.jabber.org/streams' from='jabber.fr' version='1.0'><stream:features><authentication xmlns='urn:xmpp:sasl:2'><mechanism>SCRAM-SHA-1-PLUS</mechanism><mechanism>PLAIN</mechanism><mechanism>SCRAM-SHA-1</mechanism><mechanism>OAUTHBEARER</mechanism><inline><bind xmlns='urn:xmpp:bind:0'><inline><feature var='urn:xmpp:carbons:2'/><feature var='urn:xmpp:csi:0'/><feature var='urn:xmpp:sm:3'/></inline></bind><sm xmlns='urn:xmpp:sm:3'/></inline></authentication><register xmlns='http://jabber.org/features/iq-register'/><mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'><mechanism>SCRAM-SHA-1-PLUS</mechanism><mechanism>PLAIN</mechanism><mechanism>SCRAM-SHA-1</mechanism><mechanism>OAUTHBEARER</mechanism></mechanisms><sasl-channel-binding xmlns='urn:xmpp:sasl-cb:0'><channel-binding type='tls-exporter'/></sasl-channel-binding><register xmlns='urn:xmpp:invite'/><register xmlns='urn:xmpp:ibr-token:0'/><limits xmlns='urn:xmpp:stream-limits:0'><max-bytes>262144</max-bytes><idle-seconds>840</idle-seconds></limits></stream:features>";

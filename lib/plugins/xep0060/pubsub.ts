@@ -480,7 +480,7 @@ export class Pubsub {
         to: string | JID,
         node: string,
         max?: number,
-        itemIds?: string[],
+        itemIds?: readonly string[],
     ) {
         const { iq, pubsub } = Pubsub.createPubsubIq("get", Pubsub.NS.BASE, to);
         const items = XMPPElement.createElement("items", { node });
@@ -666,7 +666,7 @@ export class Pubsub {
     static createModifyNodeSubscriptionsIq(
         to: string | JID,
         node: string,
-        subscriptions: Array<PubsubSubscription & { jid: string }>,
+        subscriptions: ReadonlyArray<PubsubSubscription & { jid: string }>,
     ) {
         const { iq, pubsub } = Pubsub.createPubsubIq("set", Pubsub.NS.OWNER, to);
         const subscriptionsEl = XMPPElement.createElement("subscriptions", { node });
@@ -701,7 +701,7 @@ export class Pubsub {
     static createModifyNodeAffiliationsIq(
         to: string | JID,
         node: string,
-        affiliations: Array<PubsubAffiliationItem & { jid: string }>,
+        affiliations: ReadonlyArray<PubsubAffiliationItem & { jid: string }>,
     ) {
         const { iq, pubsub } = Pubsub.createPubsubIq("set", Pubsub.NS.OWNER, to);
         const affiliationsEl = XMPPElement.createElement("affiliations", { node });

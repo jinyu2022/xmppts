@@ -56,9 +56,7 @@ export default class XEP0115 extends EntityCaps implements Plugin {
         // 新会话：能力集合可能已变化，清空旧结果后重算；presence 发送时附加最新结果
         this.selfCaps = undefined;
         const identities = this.connection.XEP0030!.identities;
-        // 要排序，所以转成数组
-        const features = [...this.connection.XEP0030!.features];
-        void EntityCaps.generateCapsVerification(identities, features)
+        void EntityCaps.generateCapsVerification(identities, this.connection.XEP0030!.features)
             .then((ver) => {
                 this.selfCaps = EntityCaps.createCapsElement({
                     node: this.node,

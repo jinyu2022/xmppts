@@ -106,6 +106,17 @@ describe("EntityCaps", () => {
       expect(r1).toBe(r2);
     });
 
+    it("不原地排序调用方数组，并支持直接传入 Set", async () => {
+      const features = [...SIMPLE_FEATURES].reverse();
+      const original = [...features];
+      const fromArray = await EntityCaps.generateCapsVerification(SIMPLE_IDENTITIES, features);
+      expect(features).toEqual(original);
+
+      const fromSet = await EntityCaps.generateCapsVerification(SIMPLE_IDENTITIES, new Set(SIMPLE_FEATURES));
+      expect(fromArray).toBe(fromSet);
+      expect(fromArray).toBe("QgayPKawpkPSDYmwT/WM94uAlu0=");
+    });
+
     it("先按 category、type、lang、name 排序 identity", async () => {
       const identities: Identity[] = [
         { category: "server", type: "im" },

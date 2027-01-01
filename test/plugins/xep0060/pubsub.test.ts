@@ -351,7 +351,7 @@ describe("Pubsub (XEP-0060)", () => {
         "pubsub.shakespeare.lit",
         "princely_musings",
         undefined,
-        ["368866411b877c30064a5f62b917cffe", "4e30f35051b7b8b42abe083742187228"],
+        ["368866411b877c30064a5f62b917cffe", "4e30f35051b7b8b42abe083742187228"] as const,
       );
       const itemEls = iq.getElementsByTagName("pubsub")[0].getElementsByTagName("item");
       expect(itemEls).toHaveLength(2);
@@ -744,7 +744,7 @@ describe("Pubsub (XEP-0060)", () => {
       const iq = Pubsub.createModifyNodeSubscriptionsIq("pubsub.shakespeare.lit", "princely_musings", [
         { jid: "polonius@denmark.lit", subscription: "none" },
         { jid: "bernardo@denmark.lit", subscription: "subscribed", subid: "004-yyy" },
-      ]);
+      ] as const);
       const els = iq.getElementsByTagName("subscription");
       expect(els).toHaveLength(2);
       expect(els[0].getAttribute("subscription")).toBe("none");
@@ -765,7 +765,7 @@ describe("Pubsub (XEP-0060)", () => {
     it("Example 202：修改权限（只提交增量）", () => {
       const iq = Pubsub.createModifyNodeAffiliationsIq("pubsub.shakespeare.lit", "princely_musings", [
         { jid: "bard@shakespeare.lit", affiliation: "publisher" },
-      ]);
+      ] as const);
       const pubsubEl = expectPubsub(iq, "set", Pubsub.NS.OWNER);
       const el = pubsubEl.getElementsByTagName("affiliation")[0];
       expect(el.getAttribute("jid")).toBe("bard@shakespeare.lit");

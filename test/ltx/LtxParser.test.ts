@@ -138,6 +138,19 @@ describe("LtxParser", () => {
     expect(texts).toEqual(["中文😀"]);
   });
 
+  it("Uint8Array 分片不切断多字节 UTF-8 字符", () => {
+    const parser = new LtxParser();
+    const texts: string[] = [];
+    parser.on("text", (text) => texts.push(text));
+    const bytes = new TextEncoder().encode(`<a>中文😀</a>`);
+    // 纯 Uint8Array（非 Buffer）按 1 字节分片写入
+    for (let i = 0; i < bytes.length; i++) {
+      parser.write(bytes.subarray(i, i + 1));
+    }
+    parser.end();
+    expect(texts).toEqual(["中文😀"]);
+  });
+
   it("end() 输出解码器残留的不完整字节", () => {
     const parser = new LtxParser();
     const texts: string[] = [];

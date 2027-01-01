@@ -46,7 +46,8 @@ export interface TransportSocket {
     host: string;
     port: string;
     pipeline: Pipeline<TransportPipelineEvents>;
-    streamFeatures: Set<string>;
+    /** 服务器宣告的流特性命名空间（只读视图，外部不得增删） */
+    streamFeatures: ReadonlySet<string>;
     /** 建立连接；端点与通知接收者已在创建传输实例时通过工厂上下文传入 */
     connect(): Promise<void>;
     /** 复用同一实例（保留管线与会话状态）重新建立底层连接 */

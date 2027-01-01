@@ -290,6 +290,12 @@ describe("XEP-0030", () => {
         { jid: "catalog.shakespeare.lit", node: "music", name: "Music" },
       ]);
     });
+
+    it("支持只读 items 数组入参（as const）", () => {
+      const items = [{ jid: "catalog.shakespeare.lit", name: "Books" }] as const;
+      const iq = Disco.createItemsResult(items, "plays.shakespeare.lit", "items3");
+      expect(Disco.parseDiscoItems(iq)[0]?.jid).toBe("catalog.shakespeare.lit");
+    });
   });
 });
 

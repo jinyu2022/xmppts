@@ -124,7 +124,7 @@ export class Parser extends Emitter<ParserEvents> {
   /**
    * write: 向底层解析器写入数据（流式解析）。
    */
-  public write(data: string | Buffer): void {
+  public write(data: string | Uint8Array): void {
     if (this.error) return;
     this.parser.write(data);
   }
@@ -132,7 +132,7 @@ export class Parser extends Emitter<ParserEvents> {
   /**
    * end: 结束输入并校验完整性。根节点闭合时已由 endElement 发出 tree，此处不重复派发。
    */
-  public end(data?: string | Buffer): void {
+  public end(data?: string | Uint8Array): void {
     if (this.error) return;
 
     this.parser.end(data);
@@ -147,11 +147,11 @@ export class Parser extends Emitter<ParserEvents> {
   }
 
   /**
-   * 同步解析 XML 字符串或 Buffer。
-   * @param data 待解析的 XML 字符串或 Buffer。
+   * 同步解析 XML 字符串或 Uint8Array。
+   * @param data 待解析的 XML 字符串或 Uint8Array（兼容 Node Buffer）。
    * @returns 解析后的 Element 树。
    */
-  public static parse(data: string | Buffer): XMPPElement {
+  public static parse(data: string | Uint8Array): XMPPElement {
     const p = new Parser();
     // 两者只在下面的回调里赋值，初始化器用于消除「使用前未赋值」检查
     let result: XMPPElement | null = null;

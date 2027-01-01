@@ -52,14 +52,14 @@ export class EntityCaps {
 
   /**
    * 根据 XEP-0115 规范生成 Capabilities 验证字符串的 SHA-1 Base64 编码值
-   * @param identities 身份信息数组
-   * @param features 功能特性 Set 集合
+   * @param identities 身份信息数组（不会修改）
+   * @param features 功能特性集合（数组、Set 等可迭代对象，不会修改）
    * @param dataForm 数据表单
    * @returns SHA-1 Base64 编码的验证字符串
    */
   static async generateCapsVerification(
-    identities: Identity[],
-    features: Array<string>,
+    identities: readonly Identity[],
+    features: Iterable<string>,
     dataForm?: DataForm,
   ): Promise<string> {
     // 1. 初始化空字符串 S
@@ -82,10 +82,10 @@ export class EntityCaps {
       .join("");
 
     // 4. 排序 features（§5.1 第 4 步；i;octet）
-    features.sort(EntityCaps.compareOctets);
+    const sortedFeatures = [...features].sort(EntityCaps.compareOctets);
 
     // 5. 构建 features 部分的字符串
-    S += features.map((feature) => `${feature}<`).join("");
+    S += sortedFeatures.map((feature) => `${feature}<`).join("");
 
     // 6. 处理扩展数据表单
     if (dataForm?.fields) {

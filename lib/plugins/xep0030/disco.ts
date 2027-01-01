@@ -83,7 +83,7 @@ export class Disco {
    * @param queryNode 请求的节点
    */
   static createInfoResult(
-    identities: Identity[],
+    identities: readonly Identity[],
     features: Iterable<string>,
     to: string | JID,
     id: string,
@@ -121,7 +121,7 @@ export class Disco {
    * @param queryNode 请求的节点，同一节点下的子项才返回
    */
   static createItemsResult(
-    items: Item[],
+    items: readonly Item[],
     to: string | JID,
     id: string,
     queryNode?: string | null

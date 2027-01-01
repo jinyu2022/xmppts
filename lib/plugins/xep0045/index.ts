@@ -6,6 +6,7 @@ import { XMPPError } from "@/errors";
 import { XEP0004 } from "../xep0004";
 import { JID } from "@/JID";
 import type { DataForm } from "../xep0004/form";
+import type { XMPPElement } from "@/ltx/Element";
 import type { MUCAffiliation, MUCRole, MUCUserPres, MUCUser, MUCItem } from "./typing";
 import logger from "@/log";
 const log = logger.getLogger("XEP0045");
@@ -222,7 +223,7 @@ export class XEP0045 extends MUC implements Plugin {
 
         // 不使用 sendAsync，因为 presence 的 id 回显不保证
         // 根据 XEP-0045 §7.2.2，成功标志是收到 status code 110 的 self-presence
-        return new Promise((resolve, reject) => {
+        return new Promise<XMPPElement>((resolve, reject) => {
             let timer: ReturnType<typeof setTimeout>;
 
             const resetTimer = () => {

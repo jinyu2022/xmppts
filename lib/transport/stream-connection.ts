@@ -198,8 +198,8 @@ export abstract class StreamConnection implements TransportSocket {
   abstract port: string;
   /** 当前连接状态，流转见 {@link Status} */
   status: (typeof Status)[keyof typeof Status] = Status.DISCONNECTED;
-  /** 服务器宣告的流特性命名空间集合 */
-  streamFeatures: Set<string> = new Set();
+  /** 服务器宣告的流特性命名空间集合（类型层只读，外部不可增删） */
+  streamFeatures: ReadonlySet<string> = new Set();
   /** 连接管线：全部连接/协商/断开阶段在此流转 */
   readonly pipeline = new Pipeline<TransportPipelineEvents>();
   /** TCP 与 WebSocket 共用的 SASL 客户端；每次打开新流在 openStream() 重建 */
@@ -616,7 +616,8 @@ export abstract class StreamConnection implements TransportSocket {
     this.stopNegotiationTimer();
     this.status = Status.DISCONNECTED;
     this.bindId = undefined;
-    this.streamFeatures.clear();
+    // 类型上对外暴露为 ReadonlySet，内部仍持有可变 Set 并原地清空
+    (this.streamFeatures as Set<string>).clear();
     this.sink.onClose(closeEvent);
   }
 

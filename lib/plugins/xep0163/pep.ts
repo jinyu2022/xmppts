@@ -11,7 +11,7 @@ export class PEP {
      * @param itemIds - 可选，要检索的 ItemID 列表（§6.5.6 要求支持多个；IQ 的 id 由 `sendAsync` 分配）。
      * @returns 返回构建好的 IQ 消息元素，用于请求检索指定节点的项目。
      */
-    static createRetrieveItemsIq(to: string|JID, node: string, max?: number, itemIds?: string[]){
+    static createRetrieveItemsIq(to: string|JID, node: string, max?: number, itemIds?: readonly string[]){
         return Pubsub.createRetrieveItemsIq(to, node, max, itemIds);
     }
     /**

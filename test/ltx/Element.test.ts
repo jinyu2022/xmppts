@@ -16,6 +16,15 @@ describe('XMPPElement', () => {
       expect(el.getAttribute('to')).toBe('a@b');
       expect(el.getAttribute('priority')).toBe('5');
     });
+
+    it('跳过 null/undefined 属性值并接受只读属性表', () => {
+      const maybeTo: string | undefined = undefined;
+      const attrs = { to: maybeTo, lang: null, priority: 0 } as const;
+      const el = XMPPElement.createElement('message', attrs);
+      expect(el.getAttribute('to')).toBeNull();
+      expect(el.getAttribute('lang')).toBeNull();
+      expect(el.getAttribute('priority')).toBe('0');
+    });
   });
 
   describe('createElementNS', () => {

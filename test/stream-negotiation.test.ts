@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { Parser, XMPPElement } from "../lib/ltx";
 import {
   BIND_NS,
@@ -12,6 +12,8 @@ import {
   parseBindResult,
   parseSaslEvent,
 } from "../lib/transport/stream-connection";
+import type { StreamConnection } from "../lib/transport/stream-connection";
+import type { TransportSocket } from "../lib/transport/typing";
 import { SaslClient } from "../lib/auth/sasl";
 
 function parse(xml: string): XMPPElement {
@@ -19,6 +21,10 @@ function parse(xml: string): XMPPElement {
 }
 
 describe("流协商辅助函数", () => {
+  it("streamFeatures 在 StreamConnection 与 TransportSocket 上均为 ReadonlySet", () => {
+    expectTypeOf<StreamConnection["streamFeatures"]>().toEqualTypeOf<ReadonlySet<string>>();
+    expectTypeOf<TransportSocket["streamFeatures"]>().toEqualTypeOf<ReadonlySet<string>>();
+  });
   it("识别 stream features 与 stream error", () => {
     const features = parse(
       `<stream:features xmlns:stream="${STREAM_NS}"><bind xmlns="${BIND_NS}"/></stream:features>`,
