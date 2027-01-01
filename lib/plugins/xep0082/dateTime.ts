@@ -25,9 +25,9 @@ export class XMPPDateTime {
         return sign * (hours * 60 + minutes);
     }
 
-    /** 把时刻平移到目标时区，便于随后用 UTC getter 读取"墙上时间" */
-    private static toTimeZone(date: Date, timeZone: string): Date {
-        return new Date(date.getTime() + XMPPDateTime.offsetMinutes(timeZone) * 60_000);
+    /** 把时刻平移指定分钟偏移，便于随后用 UTC getter 读取"墙上时间" */
+    private static toTimeZone(date: Date, offsetMinutes: number): Date {
+        return new Date(date.getTime() + offsetMinutes * 60_000);
     }
 
     /**
@@ -65,7 +65,8 @@ export class XMPPDateTime {
         if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
             throw new TypeError("无效的 Date 对象");
         }
-        const shifted = XMPPDateTime.toTimeZone(date, timeZone);
+        const offsetMinutes = XMPPDateTime.offsetMinutes(timeZone);
+        const shifted = XMPPDateTime.toTimeZone(date, offsetMinutes);
         const formattedDate = XMPPDateTime.formatDate(shifted);
         const hours = String(shifted.getUTCHours()).padStart(2, "0");
         const minutes = String(shifted.getUTCMinutes()).padStart(2, "0");
@@ -74,7 +75,7 @@ export class XMPPDateTime {
             ? `.${String(shifted.getUTCMilliseconds()).padStart(3, "0")}`
             : "";
         // 零偏移统一输出 XSD 规范形 'Z'（'+00:00'/'-00:00'/'Z' 同值）
-        const tz = XMPPDateTime.offsetMinutes(timeZone) === 0 ? "Z" : timeZone;
+        const tz = offsetMinutes === 0 ? "Z" : timeZone;
 
         return `${formattedDate}T${hours}:${minutes}:${seconds}${milliseconds}${tz}`;
     }
@@ -95,7 +96,8 @@ export class XMPPDateTime {
         if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
             throw new TypeError("无效的 Date 对象");
         }
-        const shifted = XMPPDateTime.toTimeZone(date, timeZone);
+        const offsetMinutes = XMPPDateTime.offsetMinutes(timeZone);
+        const shifted = XMPPDateTime.toTimeZone(date, offsetMinutes);
         const hours = String(shifted.getUTCHours()).padStart(2, "0");
         const minutes = String(shifted.getUTCMinutes()).padStart(2, "0");
         const seconds = String(shifted.getUTCSeconds()).padStart(2, "0");
@@ -103,7 +105,7 @@ export class XMPPDateTime {
             ? `.${String(shifted.getUTCMilliseconds()).padStart(3, "0")}`
             : "";
         // 零偏移统一输出 XSD 规范形 'Z'（'+00:00'/'-00:00'/'Z' 同值）
-        const tz = XMPPDateTime.offsetMinutes(timeZone) === 0 ? "Z" : timeZone;
+        const tz = offsetMinutes === 0 ? "Z" : timeZone;
 
         return `${hours}:${minutes}:${seconds}${milliseconds}${tz}`;
     }
