@@ -235,31 +235,21 @@ export class XEP0030 implements Plugin {
         ...cache as Omit<DiscoInfoCache, "timestamp">,
         timestamp: Date.now(),
       });
-      // 限制大小为100个, 超过删除最早的
-      if (this.infoCache.size > 100) {
-        const sortedEntries = Array.from(this.infoCache.entries()).sort(
-          ([, a], [, b]) => a.timestamp - b.timestamp
-        );
-        const deleteCount = Math.ceil(this.infoCache.size * 0.2);
-        sortedEntries.slice(0, deleteCount).forEach(([k]) => {
-          this.infoCache.delete(k);
-        });
-      }
     } else {
       this.itemsCache.set(key, {
         ...cache as Omit<DiscoItemCache, "timestamp">,
         timestamp: Date.now(),
       });
-      // 限制大小为100个, 超过删除最早的
-      if (this.itemsCache.size > 100) {
-        const sortedEntries = Array.from(this.itemsCache.entries()).sort(
-          ([, a], [, b]) => a.timestamp - b.timestamp
-        );
-        const deleteCount = Math.ceil(this.itemsCache.size * 0.2);
-        sortedEntries.slice(0, deleteCount).forEach(([k]) => {
-          this.itemsCache.delete(k);
-        });
-      }
+    }
+
+    // 限制大小为100个, 超过按写入时间淘汰最早的 20%
+    const target: Map<string, { timestamp: number }> = type === "info" ? this.infoCache : this.itemsCache;
+    if (target.size > 100) {
+      const deleteCount = Math.ceil(target.size * 0.2);
+      const oldest = Array.from(target.entries())
+        .sort(([, a], [, b]) => a.timestamp - b.timestamp)
+        .slice(0, deleteCount);
+      for (const [k] of oldest) target.delete(k);
     }
   }
 
